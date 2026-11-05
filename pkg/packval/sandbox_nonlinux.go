@@ -255,7 +255,7 @@ func sandboxExecCommand(cmd string, args []string, packDir string) (*exec.Cmd, e
 	fullArgs = append(fullArgs, args...)
 	c := exec.Command("sandbox-exec", fullArgs...)
 	c.Dir = packDir
-	c.Env = check.WithoutEnvironment(os.Environ(), PackSandboxEnvVar)
+	c.Env = check.WithoutEnvironment(os.Environ(), PackSandboxEnvVar, ScopeModeEnvVar, ScopeFileEnvVar)
 	return c, nil
 }
 
@@ -268,7 +268,7 @@ func newDarwinSandboxInvocation(command string, args []string, packDir string) (
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve the darwin sandbox pack dir: %w", err)
 	}
-	environment := check.WithoutEnvironment(os.Environ(), sandboxHelperEnvVar, PackSandboxEnvVar)
+	environment := check.WithoutEnvironment(os.Environ(), sandboxHelperEnvVar, PackSandboxEnvVar, ScopeModeEnvVar, ScopeFileEnvVar)
 	request := sandboxHelperRequest{Command: command, Args: args, Dir: resolvedDir, Environment: environment, AckFD: sandboxAckFD}
 	encoded, err := json.Marshal(request)
 	if err != nil {
@@ -278,7 +278,7 @@ func newDarwinSandboxInvocation(command string, args []string, packDir string) (
 	if err != nil {
 		return nil, nil, fmt.Errorf("construct sandbox-exec command: %w", err)
 	}
-	cmd.Env = append(check.WithoutEnvironment(os.Environ(), sandboxHelperEnvVar, PackSandboxEnvVar), sandboxHelperEnvVar+"="+string(encoded))
+	cmd.Env = append(check.WithoutEnvironment(os.Environ(), sandboxHelperEnvVar, PackSandboxEnvVar, ScopeModeEnvVar, ScopeFileEnvVar), sandboxHelperEnvVar+"="+string(encoded))
 	ackRead, ackWrite, err := os.Pipe()
 	if err != nil {
 		return nil, nil, fmt.Errorf("create sandbox acknowledgement pipe: %w", err)

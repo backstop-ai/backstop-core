@@ -93,6 +93,70 @@ func (k *ScopeKind) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	return nil
 }
 
+// ScopeHandoff declares how an engine RECEIVES the gate scope out of band, instead
+// of as argv paths (ISSUE-234). The zero value, ScopeHandoffNone, is "no handoff":
+// the engine gets the scope only through its scope_kind's argv shaping, exactly as
+// before the key existed.
+type ScopeHandoff string
+
+const (
+	// ScopeHandoffNone is the absent key: no out-of-band scope.
+	ScopeHandoffNone ScopeHandoff = "" // nosemgrep: go.core.no-global-mutable-state — immutable const, not mutable global
+	// ScopeHandoffFile hands the scope over in the environment:
+	// BACKSTOP_SCOPE_MODE (diff, file or all) and, for diff and file,
+	// BACKSTOP_SCOPE_FILE naming a temp file of NUL-terminated,
+	// project-root-relative scope paths.
+	ScopeHandoffFile ScopeHandoff = "file"
+)
+
+// ParseScopeHandoff resolves a raw scope_handoff spelling, fail-louding on an
+// unrecognized value — parallel to ParseScopeKind. The empty spelling is
+// ScopeHandoffNone.
+func ParseScopeHandoff(s string) (ScopeHandoff, error) {
+	switch ScopeHandoff(s) {
+	case ScopeHandoffNone, ScopeHandoffFile:
+		return ScopeHandoff(s), nil
+	default:
+		return "", fmt.Errorf("unknown scope_handoff %q: must be file (or omitted)", s)
+	}
+}
+
+// UnmarshalYAML decodes a scope_handoff STRING spelling through ParseScopeHandoff,
+// so packval's direct `map[string]engine.EngineBinding` decode rejects an unknown
+// value the same way the consumer's EngineSpec parse does.
+func (h *ScopeHandoff) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var s string
+	if err := unmarshal(&s); err != nil {
+		return fmt.Errorf("scope_handoff must be a string: %w", err)
+	}
+	parsed, err := ParseScopeHandoff(s)
+	if err != nil {
+		return err
+	}
+	*h = parsed
+	return nil
+}
+
+// ValidateScopeHandoff is the ONE authority on which bindings may declare a
+// handoff: only a project-wide engine that runs a command. A file-args engine
+// already receives the scope as argv, and a handoff would leave it with two scopes
+// that could disagree. A validator-driven sandbox engine (input_mode none and no
+// command) is dispatched without any scope, so a declaration there would be
+// silently ignored. Both the gate's manifest load and `backstop pack check` call
+// it, so they cannot disagree.
+func ValidateScopeHandoff(b EngineBinding) error {
+	if b.ScopeHandoff == ScopeHandoffNone {
+		return nil
+	}
+	if b.ScopeKind != ScopeKindProjectWide {
+		return fmt.Errorf("scope_handoff: %s requires scope_kind: project-wide", b.ScopeHandoff)
+	}
+	if b.InputMode == InputModeNone && b.Command == "" {
+		return fmt.Errorf("scope_handoff: %s requires a command: a validator-driven engine (input_mode none, no command) receives no gate scope", b.ScopeHandoff)
+	}
+	return nil
+}
+
 // EngineCategory classifies an engine as Go-native toolchain MECHANISM or
 // coding-standards OPINION for the pack-separation enforcer (ISSUE-015 /
 // SPEC-034 REQ-007). It is the single source of truth for the mechanism/opinion
@@ -284,6 +348,14 @@ type EngineBinding struct {
 	// which one the author meant, which is why the decision is prompted at the
 	// manifest and never defaulted in this type.
 	ExemptFromScopeFilter bool `yaml:"exempt_from_scope_filter"`
+	// ScopeHandoff, when ScopeHandoffFile, makes core hand the gate scope to the
+	// engine (or its producer) in the environment rather than as argv paths:
+	// BACKSTOP_SCOPE_MODE=diff|file|all and, for diff and file, BACKSTOP_SCOPE_FILE
+	// naming a temp file of NUL-terminated, project-root-relative paths, unfiltered
+	// (testdata and deleted paths included), removed after the run. Valid only with
+	// scope_kind: project-wide (ValidateScopeHandoff). A nil scope sets neither
+	// variable (ISSUE-234).
+	ScopeHandoff ScopeHandoff `yaml:"scope_handoff"`
 }
 
 // Registry maps an engine name to its EngineBinding. The gate looks up a rule's

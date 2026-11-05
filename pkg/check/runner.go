@@ -3,6 +3,7 @@ package check
 import (
 	"bytes"
 	"context"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -29,6 +30,32 @@ type CommandRunner interface {
 type ExecCommandRunner struct {
 	Dir string   // working directory for commands
 	Env []string // environment for commands; nil inherits the parent environment
+}
+
+// EnvExtender is a CommandRunner that can hand out a copy of itself whose children
+// see extra environment entries. Engine dispatch uses it to deliver an engine's
+// declared scope handoff (ISSUE-234); a runner that cannot do this must never run
+// such an engine without its scope.
+type EnvExtender interface {
+	WithExtraEnv(extra ...string) CommandRunner
+}
+
+// WithExtraEnv returns a NEW runner with the same Dir whose environment is the base
+// (a copy of Env, or the parent environment when Env is nil) with every entry whose
+// key an extra entry names removed, followed by the extras — so a value core sets
+// is the only one the child sees. The receiver is never modified.
+func (r *ExecCommandRunner) WithExtraEnv(extra ...string) CommandRunner {
+	base := r.Env
+	if base == nil {
+		base = os.Environ()
+	}
+	keys := make([]string, 0, len(extra))
+	for _, entry := range extra {
+		key, _, _ := strings.Cut(entry, "=")
+		keys = append(keys, key)
+	}
+	env := append(WithoutEnvironment(base, keys...), extra...)
+	return &ExecCommandRunner{Dir: r.Dir, Env: env}
 }
 
 // WithoutEnvironment returns a fresh environment with every entry whose key

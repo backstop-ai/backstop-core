@@ -141,12 +141,13 @@ func resolveGateScopeExplicitBase(projectRoot, base string) ([]string, string, e
 			"git merge-base returned no commit", base, resolved, head)
 	}
 
-	// STEP 3: the same two commands bare diff mode runs, with no fallback around them.
-	tracked, diffErr := gitLines(projectRoot, "diff", "--name-only", mergeBase)
+	// STEP 3: the same two commands bare diff mode runs (diffPathArgs: rename-free,
+	// unquoted, project-root-relative; untrackedPathArgs), with no fallback around them.
+	tracked, diffErr := gitPaths(projectRoot, diffPathArgs(mergeBase)...)
 	if diffErr != nil {
 		return nil, "", fmt.Errorf("--base %q: diffing against merge-base %s failed: %w", base, mergeBase, diffErr)
 	}
-	untracked, untrackedErr := gitLines(projectRoot, "ls-files", "--others", "--exclude-standard")
+	untracked, untrackedErr := gitPaths(projectRoot, untrackedPathArgs()...)
 	if untrackedErr != nil {
 		// Parity with bare diff mode: the tracked diff is still authoritative, so
 		// proceed tracked-only rather than aborting the scope computation.
@@ -225,9 +226,9 @@ func resolveGateScopeDiff(projectRoot string) ([]string, []string, error) {
 	for _, remote := range []string{"origin/main", "origin/master"} {
 		base, err := gitOutput(projectRoot, "merge-base", "HEAD", remote)
 		if err == nil && strings.TrimSpace(base) != "" {
-			tracked, diffErr := gitLines(projectRoot, "diff", "--name-only", strings.TrimSpace(base))
+			tracked, diffErr := gitPaths(projectRoot, diffPathArgs(strings.TrimSpace(base))...)
 			if diffErr == nil {
-				untracked, untrackedErr := gitLines(projectRoot, "ls-files", "--others", "--exclude-standard")
+				untracked, untrackedErr := gitPaths(projectRoot, untrackedPathArgs()...)
 				if untrackedErr != nil {
 					return tracked, nil, nil
 				}
@@ -236,12 +237,12 @@ func resolveGateScopeDiff(projectRoot string) ([]string, []string, error) {
 		}
 	}
 
-	tracked, err := gitLines(projectRoot, "diff", "--name-only", "HEAD")
+	tracked, err := gitPaths(projectRoot, diffPathArgs("HEAD")...)
 	if err != nil {
 		files, warnings, allErr := resolveGateScopeAll(projectRoot)
 		return files, append(warnings, fmt.Sprintf("git diff failed: %v; falling back to full codebase scan", err)), allErr
 	}
-	untracked, untrackedErr := gitLines(projectRoot, "ls-files", "--others", "--exclude-standard")
+	untracked, untrackedErr := gitPaths(projectRoot, untrackedPathArgs()...)
 	if untrackedErr != nil {
 		// Untracked enumeration failed; the tracked diff is still authoritative, so
 		// proceed with tracked-only rather than aborting the scope computation.
@@ -275,18 +276,54 @@ func gitOK(dir string, args ...string) bool {
 	return err == nil && strings.TrimSpace(out) == "true"
 }
 
-func gitLines(dir string, args ...string) ([]string, error) {
+// diffPathArgs is the ONE spelling of "the files changed since base", shared by
+// bare diff mode (merge-base and the no-remote fallback) and --base (ISSUE-234):
+//
+//   - --no-renames: a rename is a deletion of the old path plus an addition of
+//     the new one. With rename detection on (git's default), the old path never
+//     reached any dimension, so whatever depended on it went unchecked.
+//   - -z: paths come NUL-terminated and are never C-quoted, so a non-ASCII path
+//     ("caf\303\251.ts" when quoted) is the real path, and a leading or trailing
+//     space survives (gitPaths does not trim).
+//   - --relative: paths are relative to the project root (the command's cwd), not
+//     to the git toplevel, and changes outside the root are not listed. A project
+//     rooted in a subdirectory of its repository otherwise got toplevel-relative
+//     paths that resolved to the wrong files.
+func diffPathArgs(base string) []string {
+	return []string{"diff", "--name-only", "--no-renames", "-z", "--relative", base}
+}
+
+// DiffPathsSince lists the files changed between base and the working tree of
+// projectRoot with the scope's own rules (diffPathArgs): both sides of a rename,
+// unquoted and byte-exact, relative to the project root. It is the ONE listing
+// for every caller outside scope computation that needs "what changed", so none
+// of them drifts back to a quoted, rename-detected, toplevel-relative list.
+func DiffPathsSince(projectRoot, base string) ([]string, error) {
+	return gitPaths(projectRoot, diffPathArgs(base)...)
+}
+
+// untrackedPathArgs lists untracked, non-ignored files. ls-files already prints
+// paths relative to its cwd (the project root) and limits itself to that subtree;
+// -z keeps them unquoted and byte-exact, as for diffPathArgs.
+func untrackedPathArgs() []string {
+	return []string{"ls-files", "--others", "--exclude-standard", "-z"}
+}
+
+// gitPaths runs a git command whose output is NUL-terminated paths (-z) and
+// returns them byte-exact. It never trims: a path may begin or end with a space. Only the empty field after the final NUL (or the empty output of
+// an empty diff) is dropped.
+func gitPaths(dir string, args ...string) ([]string, error) {
 	out, err := gitOutput(dir, args...)
 	if err != nil {
-		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		return nil, fmt.Errorf("listing paths: %w", err)
 	}
-	var lines []string
-	for _, line := range strings.Split(out, "\n") {
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			lines = append(lines, trimmed)
+	var paths []string
+	for _, path := range strings.Split(out, "\x00") {
+		if path != "" {
+			paths = append(paths, path)
 		}
 	}
-	return lines, nil
+	return paths, nil
 }
 
 func gitOutput(dir string, args ...string) (string, error) {

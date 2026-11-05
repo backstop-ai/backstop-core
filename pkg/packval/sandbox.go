@@ -31,6 +31,15 @@ import (
 
 const PackSandboxEnvVar = "BACKSTOP_PACK_SANDBOX"
 
+// ScopeModeEnvVar and ScopeFileEnvVar carry a scope_handoff: file engine's gate
+// scope (ISSUE-234). Only the gate sets them, per engine, from its own scope; every
+// pack child environment strips inherited values, so a stale scope from a parent
+// process can never reach an engine.
+const (
+	ScopeModeEnvVar = "BACKSTOP_SCOPE_MODE"
+	ScopeFileEnvVar = "BACKSTOP_SCOPE_FILE"
+)
+
 const (
 	sandboxHelperEnvVar = "BACKSTOP_SANDBOX_HELPER_SPEC"
 	sandboxAckFD        = 3
@@ -112,7 +121,7 @@ func externalSandboxedExecute(command string, args []string, packDir string, std
 	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.Command(command, args...)
 	cmd.Dir = packDir
-	cmd.Env = check.WithoutEnvironment(os.Environ(), PackSandboxEnvVar)
+	cmd.Env = check.WithoutEnvironment(os.Environ(), PackSandboxEnvVar, ScopeModeEnvVar, ScopeFileEnvVar)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}

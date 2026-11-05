@@ -97,7 +97,11 @@ func resolvePackSandboxMode(flagSet bool, flagValue string, envSet bool, envValu
 }
 
 func packChildEnvironment() []string {
-	return check.WithoutEnvironment(os.Environ(), packval.PackSandboxEnvVar)
+	// The scope handoff variables are stripped too (ISSUE-234): only core sets them,
+	// per engine, from THIS gate's scope. A value inherited from a parent process —
+	// a gate run inside another gate's engine — would otherwise reach an engine run
+	// with no scope, and a selector would read the stale mode as a real scope.
+	return check.WithoutEnvironment(os.Environ(), packval.PackSandboxEnvVar, scopeModeEnvVar, scopeFileEnvVar)
 }
 
 // runGate is the Cobra RunE handler that orchestrates all nine gate steps.
@@ -530,17 +534,17 @@ func changedFilesAgainstOriginMain(projectRoot string) ([]string, error) {
 	if base == "" {
 		return nil, fmt.Errorf("empty merge-base")
 	}
-	diffCmd := exec.Command("git", "diff", "--name-only", base)
-	diffCmd.Dir = projectRoot
-	out, err := diffCmd.Output()
+	// The same rename-free, unquoted, project-root-relative listing the gate scope
+	// uses (ISSUE-234), so backstop.yml / .backstop/packs/ detection and baseline
+	// ChangedFiles agree with the scope about what changed.
+	paths, err := gate.DiffPathsSince(projectRoot, base)
 	if err != nil {
 		return nil, fmt.Errorf("listing changed files against merge-base: %w", err)
 	}
 	files := []string{}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			files = append(files, trimmed)
+	for _, path := range paths {
+		if path != "" {
+			files = append(files, path)
 		}
 	}
 	return files, nil

@@ -16,7 +16,7 @@ func RunStructural(pack *PackManifest, packDir string) *PhaseResult {
 	res := &PhaseResult{
 		Phase:  "phase1-structural",
 		Status: "pass",
-		Checks: 6, // yaml-parse, required-fields, valid-enums, file-existence, risk-class, engine-success-exit-codes
+		Checks: 7, // yaml-parse, required-fields, valid-enums, file-existence, risk-class, engine-success-exit-codes, engine-scope-handoff
 	}
 	if pack == nil {
 		res.Status = "fail"
@@ -109,6 +109,17 @@ func RunStructural(pack *PackManifest, packDir string) *PhaseResult {
 				Check:        "engine-success-exit-codes",
 				Message:      "engine " + name + ": " + err.Error(),
 				ManifestPath: "engines." + name + ".success_exit_codes",
+			})
+		}
+		// scope_handoff is project-wide only, through the SAME authority the gate's
+		// manifest parse uses (engine.ValidateScopeHandoff, ISSUE-234). An unknown
+		// value has already failed the decode as a parse-manifest error.
+		if err := engine.ValidateScopeHandoff(pack.Engines[name]); err != nil {
+			res.Errors = append(res.Errors, ValidationError{
+				Phase:        res.Phase,
+				Check:        "engine-scope-handoff",
+				Message:      "engine " + name + ": " + err.Error(),
+				ManifestPath: "engines." + name + ".scope_handoff",
 			})
 		}
 	}

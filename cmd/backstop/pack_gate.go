@@ -394,10 +394,10 @@ func dispatchPackEnginesWithEvidence(packs []*pack.Manifest, packDir, projectRoo
 // profile knowledge of any kind — that lives in the pack DATA (binding command +
 // convert script), keeping the dispatch tool/language-blind (CLM-022).
 //
-// The scope parameter is accepted for signature parity with dispatchPackEngines
-// (and so a future scoped coverage pass can shape its own target); coverage engines
-// are project-wide toolchain passes (ScopeKindProjectWide + ProjectTarget), so the
-// engine shapes its OWN target and the project root is never appended.
+// Coverage engines are project-wide toolchain passes (ScopeKindProjectWide +
+// ProjectTarget), so the engine shapes its OWN target and the project root is never
+// appended. The scope reaches the engine only through a declared scope_handoff: file
+// (ISSUE-234), in its environment; without one it is unused here.
 func dispatchPackCoverage(packs []*pack.Manifest, packDir, projectRoot string, scope *gate.GateScope, runner check.CommandRunner) ([]check.CoverageRecord, error) {
 	sandboxRunner, err := packval.NewSandboxRunner(packval.SandboxModeNative)
 	if err != nil {
@@ -419,7 +419,6 @@ func newPackCoverageDispatchResult(records []check.CoverageRecord, nativeSandbox
 }
 
 func dispatchPackCoverageWithEvidence(packs []*pack.Manifest, packDir, projectRoot string, scope *gate.GateScope, runner check.CommandRunner, sandboxRunner packval.SandboxRunner) (packCoverageDispatchResult, error) {
-	_ = scope
 	records := []check.CoverageRecord{}
 	nativeApplied := false
 	for _, manifest := range packs {
@@ -447,7 +446,7 @@ func dispatchPackCoverageWithEvidence(packs []*pack.Manifest, packDir, projectRo
 				continue
 			}
 			rules := grouped[engineName]
-			recs, applied, err := runCoverageEngineWithEvidence(manifest, packRoot, projectRoot, binding, rules, runner, sandboxRunner)
+			recs, applied, err := runCoverageEngineWithEvidence(manifest, packRoot, projectRoot, scope, binding, rules, runner, sandboxRunner)
 			if err != nil {
 				return newPackCoverageDispatchResult(nil, nativeApplied || applied), fmt.Errorf("dispatching coverage engine %q for pack %s: %w", engineName, manifest.NormalizedName, err)
 			}
@@ -547,16 +546,16 @@ func runCoverageEngine(manifest *pack.Manifest, packRoot, projectRoot string, bi
 	if err != nil {
 		return nil, fmt.Errorf("construct native sandbox runner: %w", err)
 	}
-	return runCoverageEngineUsingSandbox(manifest, packRoot, projectRoot, binding, rules, runner, sandboxRunner, nil)
+	return runCoverageEngineUsingSandbox(manifest, packRoot, projectRoot, nil, binding, rules, runner, sandboxRunner, nil)
 }
 
-func runCoverageEngineWithEvidence(manifest *pack.Manifest, packRoot, projectRoot string, binding engine.EngineBinding, rules []pack.Rule, runner check.CommandRunner, sandboxRunner packval.SandboxRunner) ([]check.CoverageRecord, bool, error) {
+func runCoverageEngineWithEvidence(manifest *pack.Manifest, packRoot, projectRoot string, scope *gate.GateScope, binding engine.EngineBinding, rules []pack.Rule, runner check.CommandRunner, sandboxRunner packval.SandboxRunner) ([]check.CoverageRecord, bool, error) {
 	applied := false
-	records, err := runCoverageEngineUsingSandbox(manifest, packRoot, projectRoot, binding, rules, runner, sandboxRunner, &applied)
+	records, err := runCoverageEngineUsingSandbox(manifest, packRoot, projectRoot, scope, binding, rules, runner, sandboxRunner, &applied)
 	return records, applied, err
 }
 
-func runCoverageEngineUsingSandbox(manifest *pack.Manifest, packRoot, projectRoot string, binding engine.EngineBinding, rules []pack.Rule, runner check.CommandRunner, sandboxRunner packval.SandboxRunner, nativeApplied *bool) ([]check.CoverageRecord, error) {
+func runCoverageEngineUsingSandbox(manifest *pack.Manifest, packRoot, projectRoot string, scope *gate.GateScope, binding engine.EngineBinding, rules []pack.Rule, runner check.CommandRunner, sandboxRunner packval.SandboxRunner, nativeApplied *bool) ([]check.CoverageRecord, error) {
 	inputs, err := gatherEngineInputs(manifest, packRoot, binding, rules)
 	if err != nil {
 		return nil, fmt.Errorf("gathering coverage engine inputs for pack %s: %w", manifest.NormalizedName, err)
@@ -570,6 +569,15 @@ func runCoverageEngineUsingSandbox(manifest *pack.Manifest, packRoot, projectRoo
 	if gateErr := checkEngineToolAllowed(manifest, binding); gateErr != nil {
 		return nil, configErrorPassthrough(gateErr)
 	}
+
+	// SCOPE HANDOFF (ISSUE-234): an engine declaring scope_handoff: file gets the
+	// gate scope in its environment, on the producer and the plain branch alike.
+	// The temp file is removed on every return path.
+	runner, cleanupScope, handoffErr := applyScopeHandoff(manifest, binding, scope, runner)
+	if handoffErr != nil {
+		return nil, fmt.Errorf("scope handoff: %w", handoffErr)
+	}
+	defer cleanupScope()
 
 	// PRODUCER vs plain-command split (ISSUE-045 option (ii)). The producer runs
 	// UN-SANDBOXED (via the runner, full toolchain — it resolves the module + gofile
@@ -970,7 +978,17 @@ func runFindingsEngine(manifest *pack.Manifest, packRoot, projectRoot string, sc
 		neverStartedSubject = producerPath
 	}
 
-	stdout, runErr := runner.RunStdout(context.Background(), invoked, cmdArgs...)
+	// SCOPE HANDOFF (ISSUE-234): after every argv decision above (a scope_handoff
+	// engine is project-wide by validation, so it took that branch and carries no
+	// scope paths), hand the scope over in the environment. The temp file is removed
+	// on every return path.
+	engineRunner, cleanupScope, handoffErr := applyScopeHandoff(manifest, binding, scope, runner)
+	if handoffErr != nil {
+		return nil, fmt.Errorf("scope handoff: %w", handoffErr)
+	}
+	defer cleanupScope()
+
+	stdout, runErr := engineRunner.RunStdout(context.Background(), invoked, cmdArgs...)
 	// A rule-fed/config-file findings engine exits non-zero when it reports
 	// findings; the SARIF on stdout is the contract, so a non-zero EXIT with a
 	// non-empty payload is not fatal on its own. What the exit status DOES decide is

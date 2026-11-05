@@ -212,7 +212,7 @@ func seccompSyscallNumbers(names []string) ([]uint32, error) {
 // filterHelperEnv strips the helper variable so the exec'd command — which may
 // itself be backstop, or may spawn it — does not re-enter helper mode and loop.
 func filterHelperEnv(environment []string) []string {
-	return check.WithoutEnvironment(environment, sandboxHelperEnvVar, PackSandboxEnvVar)
+	return check.WithoutEnvironment(environment, sandboxHelperEnvVar, PackSandboxEnvVar, ScopeModeEnvVar, ScopeFileEnvVar)
 }
 
 // kernelRelease reports the running kernel release for diagnostics.

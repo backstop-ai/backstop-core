@@ -594,6 +594,17 @@ func coverageSpecRelevantToCodeScope(spec SpecVerification, scope *GateScope, in
 		return false
 	}
 	for _, file := range scope.Files {
+		// A scope path no longer on disk — any deleted file, including a renamed
+		// file's old path in a rename-free scope (ISSUE-234) — has no coverage to
+		// hold to any threshold, so it must not select its old directory's spec.
+		// os.Stat, as the measurable-path filter above uses, so the two agree: a
+		// dangling symlink counts as absent in both. Without a project root the
+		// check cannot be made and selection is unchanged.
+		if scope.ProjectRoot != "" {
+			if _, err := os.Stat(filepath.Join(scope.ProjectRoot, filepath.FromSlash(file))); err != nil {
+				continue
+			}
+		}
 		if coverageSpecRelevantToFile(spec, NormalizePath("", file), includeRootCommand) {
 			return true
 		}

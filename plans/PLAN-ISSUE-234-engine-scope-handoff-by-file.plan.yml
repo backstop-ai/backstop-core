@@ -1,0 +1,1055 @@
+---
+plan_id: PLAN-ISSUE-234
+spec_id: ISSUE-234
+created: "2026-11-03"
+status: draft
+target_repo: backstop-core
+target_module: github.com/backstop-ai/backstop-core
+coverage_threshold: 90
+test_command: ./bin/backstop gate --all
+notes: |
+  ISSUE-234: since ISSUE-091, runFindingsEngine (cmd/backstop/pack_gate.go)
+  appends the gate scope's file list to every file-args engine's argv, --all
+  included. resolveGateScopeAll walks every non-hidden file, a flat
+  node_modules among them, so on such a repository `gate --all` hands a
+  file-args engine more than ARG_MAX bytes and the exec fails with E2BIG
+  (a never-started engine, exit 2). A diff-scoped test selector cannot use
+  file args at all, and the scope list itself loses information a selector
+  needs: renames arrive as the new path only, testdata paths are dropped,
+  paths are git-quoted, and a project in a subdirectory of its git
+  repository gets toplevel-relative paths.
+
+  The file-args argv filter for missing and symlink paths (directories kept) is ISSUE-235 / PLAN-ISSUE-235, same commit series; this plan's TASK-012 does not touch that branch.
+  PLAN-ISSUE-235's implementation lands after this plan's TASK-007 in that
+  commit series. Commit order: PLAN-ISSUE-234 is committed first, as its own
+  commit; PLAN-ISSUE-235's work follows in the next commit. Its TASK-004
+  then adds its sentence (missing paths and symlinks in
+  file-args argv) to the CLAIM-039 region and EVIDENCE-063
+  (cmd/backstop/pack_gate_missing_paths_test.go) to the CLAIM-039 entry, so
+  the docs verifier never sees an evidence path that does not exist yet.
+  The PLAN-ISSUE-234 commit is staged by hunk: cmd/backstop/pack_gate.go,
+  docs/pack/guide.md and docs/_data/evidence-inventory.yml also carry
+  PLAN-ISSUE-235 hunks, which are set aside per PLAN-ISSUE-235's notes.
+
+  Authoring base: branch feat/scope-handoff-file at 01bfc9e (= origin/main).
+
+  Scope: Proposal items 1 and 2 (item 2 includes project-root-relative paths),
+  plus the consequences of a rename-free scope for other checks
+  (coverage_threshold selection, contract_signature, baseline) and for
+  changedFilesAgainstOriginMain.
+  OUT OF SCOPE: Proposal item 3 (have resolveGateScopeAll skip pack-declared
+  dependency_dirs). It overlaps the open ISSUE-215 (no plan exists for it)
+  and stays there. Nothing in this plan edits resolveGateScopeAll, so the
+  --all file list is unchanged and a plain file-args engine on a flat
+  node_modules still hits ARG_MAX. The fix here is for engines that opt in
+  with scope_handoff: file.
+
+  Existence-in-world: grep of plans/, specs/ and issues/ (committed and
+  working tree) for ISSUE-234, scope_handoff, BACKSTOP_SCOPE, no-renames,
+  quotePath, ARG_MAX, E2BIG and show-prefix found ISSUE-234 itself,
+  ISSUE-215 (item 3 only, see above), ISSUE-226 (unrelated lint debt) and
+  the completed PLAN-ISSUE-091 (which introduced the argv list and only
+  measured ARG_MAX). No artifact owns this surface. ISSUE-235 (split out of
+  ISSUE-234) owns the argv missing-path and symlink filter (directories
+  kept) only.
+
+  Design decisions (decided before planning; recorded here as binding):
+    - Binding. pkg/pack/engine/binding.go gains `type ScopeHandoff string`
+      with ScopeHandoffNone ("") and ScopeHandoffFile ("file"), a
+      ParseScopeHandoff mirroring ParseScopeKind (any other value is an error
+      naming the value and the allowed set), an UnmarshalYAML that goes
+      through ParseScopeHandoff (packval decodes engines straight into
+      engine.EngineBinding, as ISSUE-032 B0 did for ScopeKind), and the field
+      `ScopeHandoff ScopeHandoff yaml:"scope_handoff"` on EngineBinding.
+    - Validation. A single authority,
+      engine.ValidateScopeHandoff(b engine.EngineBinding) error, takes the
+      whole binding and rejects scope_handoff: file unless scope_kind is
+      project-wide AND the engine is not validator-driven. A validator-driven
+      engine (input_mode none with an empty command) is routed to
+      runSandboxEngineWithEvidence with no scope (cmd/backstop/pack_gate.go
+      ~:351-359), so it could never receive a handoff. pkg/pack/manifest.go
+      EngineSpec gains `ScopeHandoff string yaml:"scope_handoff"`, and
+      parseEngineSpec (~:606-657) resolves it with ParseScopeHandoff and
+      calls ValidateScopeHandoff after the binding is fully resolved, so the
+      gate's manifest load fails on either error as a blocking manifest
+      error naming the engine.
+      Planner addition, following the success_exit_codes precedent
+      (ISSUE-207 D-4): pkg/packval/phase1.go calls the same
+      ValidateScopeHandoff with pack.Engines[name] per engine (check
+      "engine-scope-handoff"), so
+      `backstop pack check` and the gate cannot disagree about a declaration.
+      RunStructural's `Checks: 6` (phase1.go:19) becomes 7 and its comment
+      lists engine-scope-handoff.
+    - Runner env. pkg/check gains
+        type EnvExtender interface { WithExtraEnv(extra ...string) CommandRunner }
+      and `func (r *ExecCommandRunner) WithExtraEnv(extra ...string)
+      CommandRunner`, returning a NEW *ExecCommandRunner with the same Dir and
+      Env = base + extra, where base is a copy of r.Env, or os.Environ() when
+      r.Env is nil. The receiver is never mutated. Entries in base whose key
+      matches a key in extra are removed before appending (WithoutEnvironment),
+      so the value core sets is the only one the child sees. Every production
+      runner handed to engine dispatch is a *check.ExecCommandRunner (gate.go
+      ~:1135, ~:1542, ~:1750, ~:2010), so production always satisfies it.
+    - Handoff helper. New file cmd/backstop/pack_scope_handoff.go, e.g.
+        func applyScopeHandoff(manifest *pack.Manifest, engineName string,
+          binding engine.EngineBinding, scope *gate.GateScope,
+          runner check.CommandRunner) (check.CommandRunner, func(), error)
+      (the engine name argument may be binding.Command if the dispatch does not
+      carry the registry name; the error must name the pack and the engine
+      either way).
+        * binding.ScopeHandoff == "" or scope == nil: returns runner unchanged,
+          a no-op cleanup, nil error. Nothing is written, no env is set.
+        * otherwise the runner must implement check.EnvExtender; if it does
+          not, return an error naming the pack and the engine that says the
+          runner cannot carry the declared scope handoff. The engine is never
+          run without its scope (fail loud, never a silent full run).
+        * BACKSTOP_SCOPE_MODE=<string(scope.Mode)> (diff, file or all).
+        * diff and file modes: os.CreateTemp("", "backstop-scope-*") (outside
+          the project), write every entry of scope.Files, each followed by one
+          NUL byte (NUL-terminated: an empty scope is an empty file), close it,
+          and set BACKSTOP_SCOPE_FILE=<absolute path>. The list is scope.Files
+          as computed: NOT filtered by excludeTestdataPaths and not filtered
+          for paths missing from disk. all mode: no file, BACKSTOP_SCOPE_FILE
+          unset.
+        * cleanup removes the temp file; a write or close failure removes it
+          and returns the error before any engine runs.
+      Used by BOTH runFindingsEngine and runCoverageEngineUsingSandbox, on the
+      producer branch and the plain-command branch alike, immediately before
+      runner.RunStdout, with `defer cleanup()` so the file is gone when the
+      function returns on every path. Argv shaping is untouched: a
+      scope_handoff engine is project-wide by validation, so it takes the
+      existing project-wide branch (ProjectTarget, self-targeting, and
+      fileModeTestTargets for package_scoped engines, whose early "claims
+      nothing" return happens before the helper and so creates no file).
+    - Pack test. pkg/packval/executor.go RunEngine (`backstop pack test`)
+      runs engines with no gate scope. It sets neither BACKSTOP_SCOPE_MODE
+      nor BACKSTOP_SCOPE_FILE, which matches the nil-scope rule above, and
+      it strips inherited values (next bullet, CLM-014, TASK-021);
+      documented in the pack guide (TASK-013).
+    - Coverage scope threading. dispatchPackCoverageWithEvidence already
+      receives scope (`_ = scope` today). Pass it to
+      runCoverageEngineWithEvidence and runCoverageEngineUsingSandbox (new
+      scope parameter). runCoverageEngine (the no-evidence wrapper used by
+      existing tests) keeps its signature and passes a nil scope, so existing
+      call sites do not change.
+    - Scope computation (pkg/gate/scope.go). A new gitPaths(dir, args...)
+      runs git through gitOutput and splits on "\x00", dropping only the empty
+      trailing field; no TrimSpace, no other change to a path's bytes.
+      resolveGateScopeDiff (merge-base branch and no-remote fallback) and
+      resolveGateScopeExplicitBase use
+        git diff --name-only --no-renames -z --relative <base>
+        git ls-files --others --exclude-standard -z
+      through gitPaths (cmd.Dir is already projectRoot). The rev-parse and
+      merge-base calls use gitOutput and gitOK. gitLines is removed: after
+      TASK-007 no caller remains (rev-parse and merge-base use gitOutput and
+      gitOK, and every path listing uses gitPaths). Kept, it would be dead code. The reason, measured as
+      in-package coverage of pkg/gate/scope.go: origin/main 115/127 (90.6%);
+      the branch with gitLines dead 117/138 (84.8%), under the 90% floor;
+      after removing it and adding
+      TestDiffPathsSince_RenameFreeAndFailsLoudOutsideARepository
+      (pkg/gate/scope_paths_test.go), expected 119/131.
+      -z output is never quoted,
+      --no-renames lists both sides of a rename, and --relative makes diff
+      paths relative to the project root (ls-files --others already is).
+      Known consequence, intended: for a project in a subdirectory, a change
+      outside that subdirectory is no longer in the scope. Today such paths
+      arrive toplevel-relative and resolve to wrong files, so nothing correct
+      depended on them.
+    - Changed files for rule-set seeding. pkg/gate exports
+        func DiffPathsSince(projectRoot, base string) ([]string, error)
+      which runs diffPathArgs(base) through gitPaths in projectRoot.
+      changedFilesAgainstOriginMain (cmd/backstop/gate.go ~:521-546) keeps
+      its merge-base resolution and error messages but lists files with
+      DiffPathsSince instead of plain `git diff --name-only <base>`, so
+      ruleSetChangeSeedingContext, the backstop.yml / .backstop/packs/
+      check and baseline ChangedFiles see rename-free, unquoted,
+      project-root-relative paths, the same shape as the gate scope.
+    - Inherited scope env. The two names are defined once, as
+      packval.ScopeModeEnvVar ("BACKSTOP_SCOPE_MODE") and
+      packval.ScopeFileEnvVar ("BACKSTOP_SCOPE_FILE") in pkg/packval/sandbox.go
+      next to PackSandboxEnvVar; cmd/backstop's scopeModeEnvVar and
+      scopeFileEnvVar reuse them, so the strings live in one place. Every
+      pack child environment strips both, gate and pack test alike:
+      packChildEnvironment (cmd/backstop/gate.go ~:99-101, today
+      `check.WithoutEnvironment(os.Environ(), packval.PackSandboxEnvVar)`)
+      the two cmd.Env builds in pkg/packval/executor.go (:125 RunEngine and
+      :344 RunScaffoldTest), and every sandbox env build
+      (pkg/packval/sandbox.go externalSandboxedExecute ~:115, external mode,
+      sandbox_nonlinux.go :258 sandboxExecCommand and :271/:281
+      newDarwinSandboxInvocation, sandbox_linux.go :215 filterHelperEnv)
+      pass the two constants to WithoutEnvironment alongside
+      PackSandboxEnvVar (and sandboxHelperEnvVar where it is already
+      stripped). That covers every pack child process: engines, producers,
+      converts and validators, under the gate and pack test. So a selector never reads a stale value
+      from a parent process (a gate run inside another gate's engine) as a
+      real scope and narrows its run. Only applyScopeHandoff sets them.
+    - Coverage threshold on renames. coverageSpecRelevantToCodeScope
+      (pkg/gate/step_coverage.go ~:592-600) iterates scope.Files. With a
+      rename-free scope, a renamed file's old path would select the old
+      directory's threshold (a/x.go at 95 moved to b/x.go at 80 would be held
+      to 95). In that loop, skip a scope file for which
+      os.Stat(filepath.Join(scope.ProjectRoot, file)) fails; when
+      scope.ProjectRoot is empty, keep today's behaviour (no skip).
+    - Docs. docs/pack/guide.md, "Add the engine" section (where scope_kind is
+      shown; no other docs page lists engine keys), gains a CLAIM-039 claim
+      region describing scope_handoff: file, its project-wide requirement,
+      the two env vars, the NUL-terminated root-relative unfiltered list, the
+      all-mode omission, nil scope and pack test behaviour, and the
+      older-core degrade. The public-product-model verifier accepts guide
+      prose only as a registered claim region, so
+      docs/_data/evidence-inventory.yml gains a CLAIM-039 entry (shape of
+      CLAIM-038) with evidence EVIDENCE-062, EVIDENCE-064 and EVIDENCE-065
+      pointing at the new test files. EVIDENCE-063 is reserved for
+      PLAN-ISSUE-235, which adds it and its sentence to this region and entry
+      in the next commit; see TASK-013. No new heading (the verifier pins page neighbourhoods); if the
+      verifier still rejects the block, stop and report rather than edit the
+      verifier.
+
+  Intended differences (behaviour that changes on purpose with the
+  rename-free scope, recorded so a reviewer does not read them as
+  regressions):
+    - contract_signature (pkg/gate/step_contract.go:54): a contract whose
+      File is a renamed-away path is now in a diff scope and is evaluated,
+      so it fails as missing, exactly as it does under --all today (CLM-012).
+    - baseline (pkg/gate/baseline.go:155-163): a baseline entry on a
+      renamed-away path now counts as a fixed_violation in diff mode, as it
+      does under --all. Reporting only; no verdict changes. No claim.
+    - coverage_threshold: a renamed-away path no longer selects its old
+      directory's threshold (CLM-011, a fix, not a regression).
+    - Project in a subdirectory of its git repository: root-relative paths
+      also make diff-scope filtering match findings that were silently
+      filtered out before, and let rule-set seeding see backstop.yml.
+
+  Residuals (known limitations, recorded, not fixed here):
+    - Temp file on signal: the gate runs engines with context.Background, so
+      a SIGINT or SIGTERM during a scope_handoff run can leave one small
+      backstop-scope-* file in the OS temp dir (deferred cleanup does not
+      run when the process is killed). Stated in the pack guide's
+      known_limitations (TASK-013).
+
+  Acceptance claims (from ISSUE-234 Proposal items 1 and 2 and the tests list):
+    CLM-001 (item 1): scope_handoff accepts "" (absent) and "file"; any other
+      value is a blocking manifest error, and scope_handoff: file is a
+      blocking manifest error unless scope_kind is project-wide and the
+      engine is not validator-driven (input_mode none with no command), on
+      both the gate's manifest load and pack check (one authority).
+    CLM-002 (item 1): check.ExecCommandRunner.WithExtraEnv returns a new
+      runner whose children see the base environment (r.Env, or the parent
+      environment when r.Env is nil) plus the extra entries, with an extra
+      key replacing an inherited one; the original runner is unchanged.
+    CLM-003 (item 1): a findings engine declaring scope_handoff: file, run
+      with a non-nil scope, gets BACKSTOP_SCOPE_MODE=<mode>; in diff and file
+      modes BACKSTOP_SCOPE_FILE names a temp file outside the project holding
+      every scope path NUL-terminated, unfiltered (testdata and deleted paths
+      included); in all mode BACKSTOP_SCOPE_FILE is unset; argv carries no
+      scope paths and is shaped as for any project-wide engine; the file is
+      removed when the run ends. Producer and plain-command branches alike.
+    CLM-004 (item 1): a coverage engine declaring scope_handoff: file gets
+      the same env and file on its producer and plain-command branches, from
+      the scope dispatchPackCoverage already receives.
+    CLM-005 (item 1): with no scope_handoff, or with a nil scope, the runner,
+      argv and environment are exactly today's (apart from CLM-014's
+      stripping of inherited BACKSTOP_SCOPE_* entries) (pins ISSUE-091 / ISSUE-040
+      behaviour for file-args engines with on-disk paths).
+    CLM-006 (item 1): when an engine declares scope_handoff: file and the
+      scope is non-nil but the runner cannot extend its environment, dispatch
+      fails loud with an error naming the pack and the engine, and the engine
+      is never invoked.
+    (CLM-007 is not used: the argv missing-path filter moved to PLAN-ISSUE-235.)
+    CLM-008 (item 2 + root-relative): diff-mode scope (bare with a remote,
+      no-remote fallback, and --base) lists both sides of a rename, non-ASCII
+      paths unquoted, paths with leading or trailing spaces byte-exact, and,
+      for a project in a subdirectory of its git repository, paths relative
+      to the project root for changed and untracked files alike.
+    CLM-009 (end to end): gate --all over a project whose --all file list
+      exceeds min(ARG_MAX, 2 MiB) bytes starts a scope_handoff: file engine,
+      which sees BACKSTOP_SCOPE_MODE=all and no BACKSTOP_SCOPE_FILE (the
+      no-argv-paths property is CLM-003's unit test).
+    CLM-010 (docs + scope record): the pack guide documents scope_handoff and
+      both env vars as a registered claim, and Proposal item 3 is recorded as
+      out of scope (ISSUE-215).
+    CLM-011 (rename consequence, coverage): coverage threshold selection
+      ignores a scope file absent from disk when the scope has a project
+      root, so a renamed file is held to its new directory's threshold; with
+      no project root the selection is unchanged.
+      Non-defect, confirmed by review (round 5): the spec.File
+      branch of coverageThresholdsForScope (pkg/gate/step_coverage.go
+      :555-562) is left unchanged. Evidence: spec.File is the SPEC
+      ARTIFACT's own path (pkg/gate/step_testverify.go:718-725 sets
+      `File: path`, with path = filepath.Join(specDir, entry.Name()) at
+      :702), and specs are read from specDir on disk, so a renamed spec
+      contributes its new path and a renamed-away old path can never equal
+      any spec.File.
+    CLM-012 (rename consequence, contracts, intended difference): a contract
+      entry whose File is a renamed-away path present in a diff scope is
+      evaluated, not skipped.
+    CLM-013 (rename consequence, changed files): changedFilesAgainstOriginMain
+      returns rename-free (both sides), unquoted, project-root-relative paths
+      through gate.DiffPathsSince.
+    CLM-014 (inherited env): an inherited BACKSTOP_SCOPE_MODE or
+      BACKSTOP_SCOPE_FILE never reaches any pack child process (engines,
+      producers, converts and validators) under the gate or pack test
+      (packChildEnvironment; pkg/packval RunEngine and RunScaffoldTest; the
+      sandbox env builds in sandbox.go, sandbox_nonlinux.go and
+      sandbox_linux.go), and unrelated variables are kept. The linux build
+      (sandbox_linux.go filterHelperEnv) is covered by inspection and by
+      building only; the tests run on darwin.
+
+  Mandated tests and where they live:
+    pkg/pack/engine/scope_handoff_test.go:
+      TestParseScopeHandoff_RejectsUnknown                    (CLM-001)
+    pkg/pack/manifest_scope_handoff_test.go:
+      TestManifest_ScopeHandoffRequiresProjectWide            (CLM-001)
+    pkg/check/runner_extra_env_test.go:
+      TestExecCommandRunner_WithExtraEnv                      (CLM-002)
+    pkg/gate/scope_paths_test.go:
+      TestComputeGateScope_RenameCarriesBothPaths             (CLM-008)
+      TestComputeGateScope_NonASCIIPathUnquoted               (CLM-008)
+      TestComputeGateScope_PathWithLeadingAndTrailingSpaces   (CLM-008)
+      TestComputeGateScope_ProjectInSubdirectory_PathsRootRelative (CLM-008)
+      TestDiffPathsSince_RenameFreeAndFailsLoudOutsideARepository (CLM-013)
+    pkg/gate/step_coverage_rename_test.go:
+      TestCoverageThreshold_RenamedFileUsesNewDirectoryThreshold (CLM-011)
+    pkg/gate/step_contract_rename_test.go:
+      TestContractSignature_RenamedAwayFileIsEvaluated        (CLM-012)
+    cmd/backstop/pack_scope_handoff_test.go:
+      TestRunFindingsEngine_ScopeHandoffFile_AllModeNoArgvPaths       (CLM-003)
+      TestRunFindingsEngine_ScopeHandoffFile_DiffModeListsUnfilteredScope (CLM-003)
+      TestRunFindingsEngine_ScopeHandoffAbsent_Unchanged      (CLM-005)
+      TestRunFindingsEngine_NilScope_NoHandoffEnv             (CLM-005)
+      TestRunCoverageEngine_ScopeHandoffFile_SetsEnv          (CLM-004)
+      TestRunFindingsEngine_ScopeHandoff_RunnerWithoutEnvFailsLoud (CLM-006)
+    cmd/backstop/gate_changed_files_test.go:
+      TestChangedFilesAgainstOriginMain_RenameFreeUnquotedRootRelative (CLM-013)
+      TestPackChildEnvironment_StripsInheritedScopeHandoff    (CLM-014)
+    pkg/packval/executor_scope_env_test.go:
+      TestRunEngine_StripsInheritedScopeHandoff               (CLM-014)
+    pkg/packval/sandbox_scope_env_test.go:
+      TestSandboxRunStdout_StripsInheritedScopeHandoff        (CLM-014)
+    cmd/backstop/gate_scope_handoff_e2e_test.go:
+      TestGate_ScopeHandoff_AllModeAboveArgMaxStarts          (CLM-009)
+    Supporting (not mandated), pkg/packval/phase1_scope_handoff_test.go:
+      TestPhase1_ScopeHandoffRequiresProjectWide              (CLM-001)
+
+  Red / green commands (a backstop binary built from this branch with
+  `make build`, which writes ./bin/backstop, for every `backstop` command):
+    red:   go test ./pkg/pack/... ./pkg/packval ./pkg/check ./pkg/gate -run 'ScopeHandoff|WithExtraEnv|ComputeGateScope_(Rename|NonASCII|PathWith|ProjectIn)|DiffPathsSince_RenameFree|RenamedFileUsesNewDirectoryThreshold|RenamedAwayFileIsEvaluated' -count=1
+           go test ./cmd/backstop -run 'ScopeHandoff|NilScope_NoHandoffEnv|ChangedFilesAgainstOriginMain_RenameFree|PackChildEnvironment_Strips' -count=1
+           (red by compile failure or assertion failure; record which, per
+           test; a pin that already passes is recorded as such)
+    green: the same commands passing, plus the whole touched packages:
+           go test ./pkg/pack/... ./pkg/packval ./pkg/check ./pkg/gate ./cmd/backstop -count=1
+    docs:  scripts/verify-public-product-model.sh and each
+           scripts/tests/public-product-model/verify-*.sh
+    gate:  `./bin/backstop gate` (middle phases), `./bin/backstop gate --all`
+           (final phase).
+
+  Sharp edges (each owned by a task):
+    - The e2e red is the env assertion, not the start: on today's core the
+      non-strict decode ignores scope_handoff and a project-wide engine gets
+      no scope paths anyway, so the engine starts. The test must assert
+      BACKSTOP_SCOPE_MODE=all and no BACKSTOP_SCOPE_FILE (seen by the engine)
+      so it is red before TASK-012. It must not red on a host whose ARG_MAX
+      is huge or unlimited: required bytes = min(getconf ARG_MAX, 2 MiB),
+      or 2 MiB alone when getconf fails or prints something that is not a
+      number; the fixture is generated to exceed the required bytes, and the
+      test t.Fatal()s (never skips) if the joined --all path bytes do not
+      exceed them (TASK-011).
+    - Paths with a leading or trailing space, and non-ASCII paths, must reach
+      GateScope.Files byte-exact through newGateScope / NormalizePath, which
+      only Clean and ToSlash a path (NormalizePath's TrimSpace is an
+      emptiness check only). TASK-004 asserts on scope.Files and Contains.
+    - The temp file must be removed on error paths too (engine error,
+      never-started engine, convert failure): `defer cleanup()` placed right
+      after the helper returns (TASK-012). A killed process is the recorded
+      residual above.
+    - BACKSTOP_SCOPE_MODE / BACKSTOP_SCOPE_FILE inherited from a parent
+      environment are replaced, not duplicated, when core sets them
+      (WithExtraEnv removes same-key entries, TASK-006), and are stripped by
+      packChildEnvironment (TASK-019) and by pkg/packval's executor
+      (TASK-021) for every other pack child (CLM-014), so an engine without scope_handoff, or one run with a nil scope, never
+      sees a stale mode or file from a parent process.
+    - git -z output with --relative: an empty diff prints nothing (no
+      trailing NUL), which gitPaths must turn into an empty list, not [""]
+      (TASK-007; DiffPathsSince, also TASK-007, inherits it).
+    - Coverage rename skip must not change selection when ProjectRoot is
+      empty (hand-built scopes in existing tests): TASK-017 keeps today's
+      behaviour there and the existing pkg/gate coverage tests stay green.
+    - The existing gate_test.go caller of changedFilesAgainstOriginMain
+      (~:407) must stay green unedited (TASK-019).
+
+  File allowlist:
+    production: pkg/pack/engine/binding.go, pkg/pack/manifest.go,
+      pkg/packval/phase1.go, pkg/check/runner.go, pkg/gate/scope.go,
+      pkg/gate/step_coverage.go, cmd/backstop/pack_scope_handoff.go (new),
+      cmd/backstop/pack_gate.go, cmd/backstop/gate.go,
+      pkg/packval/sandbox.go, pkg/packval/executor.go,
+      pkg/packval/sandbox_nonlinux.go, pkg/packval/sandbox_linux.go
+    tests (new): pkg/pack/engine/scope_handoff_test.go,
+      pkg/pack/manifest_scope_handoff_test.go,
+      pkg/packval/phase1_scope_handoff_test.go,
+      pkg/check/runner_extra_env_test.go, pkg/gate/scope_paths_test.go,
+      pkg/gate/step_coverage_rename_test.go,
+      pkg/gate/step_contract_rename_test.go,
+      pkg/packval/executor_scope_env_test.go,
+      pkg/packval/sandbox_scope_env_test.go,
+      cmd/backstop/pack_scope_handoff_test.go,
+      cmd/backstop/gate_changed_files_test.go,
+      cmd/backstop/gate_scope_handoff_e2e_test.go
+    docs: docs/pack/guide.md, docs/_data/evidence-inventory.yml
+    run only, never edited: scripts/verify-public-product-model.sh,
+      scripts/tests/public-product-model/verify-*.sh, Makefile
+    The plan file is touched only by validation. Any other file needing a
+    change is a scope change: stop and report it for review.
+
+  Regression comparison (run by the orchestrator, not by this plan's
+  implementer): compare this branch's binary against the da1a8a7 binary
+  across every pack repository: `backstop pack check`, `backstop pack test`
+  and the pack selftest, recording any verdict that differs.
+
+  Compatibility: pkg/pack/manifest.go decodes with plain yaml.Unmarshal
+  (non-strict), so an older core ignores scope_handoff and a pack declaring
+  project-wide + scope_handoff: file runs its full suite there: a safe
+  degrade, never a narrowed run. The pack-side change (the TypeScript
+  toolchain pack's test engine) is a separate follow-up in that pack's own
+  repository and is not part of this plan.
+phases:
+  - id: phase-1
+    name: "Phase 1: Red tests for the binding key, runner env, scope paths and rename consequences"
+    tasks:
+      - id: TASK-001
+        type: test
+        title: "Write the scope_handoff enum parse tests"
+        description: |
+          Create pkg/pack/engine/scope_handoff_test.go, following
+          enum_parse_test.go.
+            - TestParseScopeHandoff_RejectsUnknown (CLM-001): table over
+              ParseScopeHandoff. "" gives ScopeHandoffNone and "file" gives
+              ScopeHandoffFile with nil error. "files", "File", " file",
+              "argv" and "diff" each return an error whose text names the
+              rejected value and the allowed values. Subtests for
+              UnmarshalYAML: decoding `scope_handoff: file` into a struct
+              holding ScopeHandoff succeeds; `scope_handoff: bogus` fails;
+              a non-string node (`scope_handoff: [file]`) fails. Also call
+              ValidateScopeHandoff on whole EngineBinding values: a
+              project-wide binding with a command and ScopeHandoffFile is
+              nil; file-args and dependency-mapped bindings with
+              ScopeHandoffFile are errors naming project-wide; a
+              validator-driven binding (project-wide, InputModeNone, empty
+              Command) with ScopeHandoffFile is an error naming the
+              validator-driven restriction; every binding with
+              ScopeHandoffNone is nil.
+          Run the red command from notes and record it (expect a compile
+          failure: the type does not exist yet).
+        files:
+          - pkg/pack/engine/scope_handoff_test.go
+        claims: [CLM-001]
+        depends_on: []
+
+      - id: TASK-002
+        type: test
+        title: "Write the manifest and pack check tests for scope_handoff"
+        description: |
+          Create pkg/pack/manifest_scope_handoff_test.go, following
+          manifest_success_exit_codes_test.go (minimal valid manifest bytes
+          through the same parse entry point).
+            - TestManifest_ScopeHandoffRequiresProjectWide (CLM-001):
+              subtests: project-wide + scope_handoff: file parses and the
+              resolved Binding.ScopeHandoff is ScopeHandoffFile; file-args +
+              file, an omitted scope_kind (defaults to file-args) + file, and
+              project-wide + "bogus" each fail, the error naming the engine
+              and scope_handoff; a validator-driven engine (no command,
+              input_mode none) + file is rejected; no key leaves
+              Binding.ScopeHandoff empty.
+          Create pkg/packval/phase1_scope_handoff_test.go, following
+          phase1_success_exit_codes_test.go:
+            - TestPhase1_ScopeHandoffRequiresProjectWide (CLM-001,
+              supporting): a manifest with file-args + scope_handoff: file
+              yields a phase-1 error with Check "engine-scope-handoff" and
+              ManifestPath "engines.<name>.scope_handoff"; so does a
+              validator-driven engine + file; project-wide + file with a
+              command yields none; an unknown value fails the packval decode;
+              the phase-1 result reports Checks == 7.
+          Run the red command and record it.
+        files:
+          - pkg/pack/manifest_scope_handoff_test.go
+          - pkg/packval/phase1_scope_handoff_test.go
+        claims: [CLM-001]
+        depends_on: []
+
+      - id: TASK-003
+        type: test
+        title: "Write the ExecCommandRunner WithExtraEnv test"
+        description: |
+          Create pkg/check/runner_extra_env_test.go, following
+          runner_environment_test.go (TestRunner_EnvironmentAndDirectory runs
+          a real child that prints its environment).
+            - TestExecCommandRunner_WithExtraEnv (CLM-002): subtests:
+              (a) Env set to a small explicit list: the extended runner's child
+              sees exactly that list plus the extras; (b) Env nil: the child
+              sees the parent environment (assert a variable set with
+              t.Setenv) plus the extras; (c) an extra whose key already exists
+              in the base replaces it (child sees one value, the extra's);
+              (d) the original runner's Env slice and a child run through the
+              original are unchanged after WithExtraEnv; (e) Dir is carried
+              over; (f) *ExecCommandRunner satisfies check.EnvExtender (a
+              compile-time assertion) and the returned value is a
+              CommandRunner.
+          Run the red command and record it.
+        files:
+          - pkg/check/runner_extra_env_test.go
+        claims: [CLM-002]
+        depends_on: []
+
+      - id: TASK-004
+        type: test
+        title: "Write the NUL-split, rename-free, root-relative scope tests"
+        description: |
+          Create pkg/gate/scope_paths_test.go. Reuse the git fixture helpers
+          in scope_test.go and scope_base_test.go (initRepoWithBaseCommit and
+          the origin/main setup of TestComputeGateScope_DiffAgainstRemoteBranch);
+          do not edit those files. Each test runs three subtests, one per
+          diff path: bare with an origin/main merge-base, bare with no remote
+          (the local-changes fallback), and --base via
+          ComputeGateScopeWithBase. Assert on scope.Files and on Contains.
+          Set core.quotePath true explicitly in each fixture repo so the
+          quoting test cannot pass on a machine whose global config turns it
+          off.
+            - TestComputeGateScope_RenameCarriesBothPaths (CLM-008): commit
+              old.ts, `git mv old.ts new.ts`; both old.ts and new.ts are in
+              scope (diff.renames left at its default).
+            - TestComputeGateScope_NonASCIIPathUnquoted (CLM-008): a changed
+              café.ts and an untracked naïve.ts appear as those exact UTF-8
+              strings, never as "caf\303\251.ts" or with quotes.
+            - TestComputeGateScope_PathWithLeadingAndTrailingSpaces (CLM-008):
+              tracked-changed " lead.ts" and untracked "trail.ts " reach
+              scope.Files byte-exact (leading and trailing space kept).
+            - TestComputeGateScope_ProjectInSubdirectory_PathsRootRelative
+              (CLM-008): the git repo is <repo>, the project root <repo>/sub;
+              a changed sub/tests/x.test.ts and an untracked sub/tests/y.test.ts
+              appear as tests/x.test.ts and tests/y.test.ts; a change at
+              <repo>/outside.ts is not in scope.
+            - TestDiffPathsSince_RenameFreeAndFailsLoudOutsideARepository
+              (CLM-013): in a fixture repo, DiffPathsSince(root, base) after
+              `git mv old.ts new.ts` lists both old.ts and new.ts; called on
+              a temp directory that is not a git repository it returns a
+              non-nil error (never an empty list).
+          Run the red command and record which subtests fail and how
+          (several pass today in some modes; record that too; the
+          DiffPathsSince test is red by compile failure).
+        files:
+          - pkg/gate/scope_paths_test.go
+        claims: [CLM-008, CLM-013]
+        depends_on: []
+
+      - id: TASK-016
+        type: test
+        title: "Write the coverage-threshold and contract rename consequence tests"
+        description: |
+          Create pkg/gate/step_coverage_rename_test.go, following the
+          existing coverageThresholdsForScope tests in pkg/gate:
+            - TestCoverageThreshold_RenamedFileUsesNewDirectoryThreshold
+              (CLM-011): a temp project root holding b/x.go only; two
+              directory-matched specs (no File), threshold 95 for a/ and 80
+              for b/; a diff-mode GateScope built through newGateScope with
+              that ProjectRoot and Files [a/x.go (absent), b/x.go (present)].
+              coverageThresholdsForScope returns CollapsedCodeScope true and
+              MaxThreshold 80. Subtest: the same Files with an empty
+              ProjectRoot keeps today's selection (MaxThreshold 95).
+          Create pkg/gate/step_contract_rename_test.go, following the
+          existing StepContractSignatureScopedFunc tests:
+            - TestContractSignature_RenamedAwayFileIsEvaluated (CLM-012): a
+              ContractEngineResult whose Entry.File is old.go and whose
+              verdict raises a violation (the renamed-away file is missing);
+              a diff scope holding old.go and new.go (the rename-free shape).
+              The step's violations include that entry's violation (it was
+              evaluated, not skipped). A control subtest with a diff scope of
+              new.go only shows the entry skipped.
+          Run the red command and record it (the coverage test is red by
+          assertion; the contract test is a pin of the intended difference
+          and is expected to pass already: record that).
+        files:
+          - pkg/gate/step_coverage_rename_test.go
+          - pkg/gate/step_contract_rename_test.go
+        claims: [CLM-011, CLM-012]
+        depends_on: []
+
+      - id: TASK-020
+        type: test
+        title: "Write the pack test inherited scope env test"
+        description: |
+          Create pkg/packval/executor_scope_env_test.go, following the
+          existing executor tests (executor_gate_parity_test.go,
+          executor_producer_test.go) for the engine and manifest fixture.
+            - TestRunEngine_StripsInheritedScopeHandoff (CLM-014): set
+              BACKSTOP_SCOPE_MODE=diff, BACKSTOP_SCOPE_FILE=<a path> and an
+              unrelated variable with t.Setenv; run RunEngine on an engine
+              whose command prints its environment (as SARIF message text or
+              to a file the test reads); assert neither BACKSTOP_SCOPE_MODE=
+              nor BACKSTOP_SCOPE_FILE= reaches the child and the unrelated
+              variable does. A second subtest covers the other cmd.Env build
+              in executor.go (:344, RunScaffoldTest) the same way, with a
+              scaffold test command that prints its environment.
+          Create pkg/packval/sandbox_scope_env_test.go, following
+          sandbox_stdout_test.go:
+            - TestSandboxRunStdout_StripsInheritedScopeHandoff (CLM-014,
+              darwin-runnable): with both variables and an unrelated one set
+              via t.Setenv, a convert script that prints its environment is
+              run through NewSandboxRunner(...).RunStdout in BOTH native and
+              external modes (one subtest each); each output holds
+              neither BACKSTOP_SCOPE_MODE= nor BACKSTOP_SCOPE_FILE= and does
+              hold the unrelated variable. The linux path
+              (sandbox_linux.go filterHelperEnv) is covered by inspection and
+              build only; record that in the hand-off.
+          Run the red command and record it (assertion failure: both
+          variables pass through today).
+        files:
+          - pkg/packval/executor_scope_env_test.go
+          - pkg/packval/sandbox_scope_env_test.go
+        claims: [CLM-014]
+        depends_on: []
+
+  - id: phase-2
+    name: "Phase 2: Binding key, validation, runner env, scope computation and coverage rename"
+    tasks:
+      - id: TASK-005
+        type: implementation
+        title: "Add ScopeHandoff to the engine binding and validate it on both manifest paths"
+        description: |
+          pkg/pack/engine/binding.go: add the ScopeHandoff type and
+          constants, ParseScopeHandoff, UnmarshalYAML, ValidateScopeHandoff
+          and the EngineBinding field as described in notes, with a doc
+          comment on the field naming the two env vars and the project-wide
+          requirement (no engine roster in the comment).
+          pkg/pack/manifest.go: add ScopeHandoff string
+          `yaml:"scope_handoff"` to EngineSpec; in parseEngineSpec resolve it
+          with engine.ParseScopeHandoff ("parse scope_handoff: %w") after
+          scope_kind, then, once the binding is fully resolved, call
+          engine.ValidateScopeHandoff(binding) and wrap its error the same
+          way; update the parseEngineSpec doc comment's enum list.
+          pkg/packval/phase1.go: next to the success_exit_codes loop, call
+          engine.ValidateScopeHandoff(pack.Engines[name]) for each engine
+          (sorted names) and
+          append a ValidationError with Check "engine-scope-handoff" and
+          ManifestPath "engines.<name>.scope_handoff". Change RunStructural's
+          `Checks: 6` (phase1.go:19) to 7 and add engine-scope-handoff to the
+          comment listing the checks.
+          Make TASK-001's and TASK-002's tests pass without editing them.
+        files:
+          - pkg/pack/engine/binding.go
+          - pkg/pack/manifest.go
+          - pkg/packval/phase1.go
+        claims: [CLM-001]
+        depends_on: [TASK-001, TASK-002]
+
+      - id: TASK-006
+        type: implementation
+        title: "Add EnvExtender and ExecCommandRunner.WithExtraEnv"
+        description: |
+          pkg/check/runner.go: add the EnvExtender interface and the
+          WithExtraEnv method on *ExecCommandRunner exactly as notes
+          describe (copy, never mutate; base = r.Env or os.Environ(); strip
+          same-key entries with WithoutEnvironment, then append). Add a
+          compile-time assertion that *ExecCommandRunner implements
+          EnvExtender. Make TASK-003's test pass without editing it.
+        files:
+          - pkg/check/runner.go
+        claims: [CLM-002]
+        depends_on: [TASK-003]
+
+      - id: TASK-007
+        type: implementation
+        title: "Compute diff scope paths NUL-split, rename-free and project-root-relative"
+        description: |
+          pkg/gate/scope.go: add diffPathArgs, untrackedPathArgs and gitPaths
+          (notes), and the exported DiffPathsSince(projectRoot, base string)
+          ([]string, error), which runs diffPathArgs(base) through gitPaths
+          in projectRoot (doc comment: callers that need the gate scope's
+          path shape; TASK-019 uses it, TASK-018 tests it through
+          changedFilesAgainstOriginMain). In resolveGateScopeDiff
+          (both the origin/main|origin/master merge-base branch and the
+          no-remote fallback) and in resolveGateScopeExplicitBase, replace
+          the `diff --name-only <base>` and `ls-files --others
+          --exclude-standard` gitLines calls with gitPaths over
+          `diff --name-only --no-renames -z --relative <base>` and
+          `ls-files --others --exclude-standard -z`. Keep every fallback,
+          warning and error message as it is; rev-parse and merge-base use
+          gitOutput and gitOK. Remove gitLines: after this task no caller
+          remains (every path listing uses gitPaths), and kept it would be
+          dead code. Coverage note, in-package coverage of
+          pkg/gate/scope.go: origin/main 115/127 (90.6%); the branch with
+          gitLines dead 117/138 (84.8%), under the 90% floor; after removing
+          it and with TASK-004's
+          TestDiffPathsSince_RenameFreeAndFailsLoudOutsideARepository,
+          expected 119/131. Do not touch resolveGateScopeAll
+          (Proposal item 3 is out of scope). Update the explicit-base STEP 3
+          comment to name the new flags and why (renames, quoting, project
+          root). Make TASK-004's tests pass without editing them, and keep the
+          existing pkg/gate scope tests green. The rename-free scope is what
+          puts a renamed-away contract File in scope (CLM-012, intended);
+          TASK-016's contract pin must stay green.
+        files:
+          - pkg/gate/scope.go
+        claims: [CLM-008, CLM-012, CLM-013]
+        depends_on: [TASK-004, TASK-016]
+
+      - id: TASK-017
+        type: implementation
+        title: "Skip scope files absent from disk in coverage threshold selection"
+        description: |
+          pkg/gate/step_coverage.go: in coverageSpecRelevantToCodeScope's
+          loop over scope.Files, when scope.ProjectRoot is non-empty skip a
+          file for which os.Stat(filepath.Join(scope.ProjectRoot,
+          filepath.FromSlash(file))) returns an error; with an empty
+          ProjectRoot keep today's behaviour. Use os.Stat, not os.Lstat, to
+          match the measurable-path filter at step_coverage.go:454, so the
+          two agree and a dangling symlink counts as absent in both. The skip
+          covers any path deleted from disk, not only a renamed file's old
+          path. Add a short comment saying so (a deleted path, including the
+          old path of a rename, must not select its directory's threshold). Make TASK-016's coverage test pass without
+          editing it, and keep the existing pkg/gate coverage tests green.
+        files:
+          - pkg/gate/step_coverage.go
+        claims: [CLM-011]
+        depends_on: [TASK-016]
+
+      - id: TASK-021
+        type: implementation
+        title: "Define the scope env names once and strip them in pack test"
+        description: |
+          pkg/packval/sandbox.go: add ScopeModeEnvVar ("BACKSTOP_SCOPE_MODE")
+          and ScopeFileEnvVar ("BACKSTOP_SCOPE_FILE") next to
+          PackSandboxEnvVar, with a doc comment saying only the gate's scope
+          handoff sets them and every pack child strips inherited values.
+          pkg/packval/executor.go: at :125 and :344 pass both constants to
+          check.WithoutEnvironment alongside PackSandboxEnvVar. Do the same
+          in every sandbox env build: sandbox.go externalSandboxedExecute
+          (~:115), sandbox_nonlinux.go :258, :271 and :281, and
+          sandbox_linux.go :215 (filterHelperEnv). The linux file cannot run
+          on the darwin host: cover it by inspection and by
+          `GOOS=linux go build ./pkg/packval` (and vet), recorded in the
+          hand-off. Make TASK-020's tests pass without editing them, and keep
+          the existing pkg/packval tests green.
+        files:
+          - pkg/packval/sandbox.go
+          - pkg/packval/executor.go
+          - pkg/packval/sandbox_nonlinux.go
+          - pkg/packval/sandbox_linux.go
+        claims: [CLM-014]
+        depends_on: [TASK-020]
+
+      - id: TASK-008
+        type: verification
+        title: "Run the phase-2 packages green and the diff-scoped gate"
+        description: |
+          Run the phase-1 red command from notes (now green) and
+          `go test ./pkg/pack/... ./pkg/packval ./pkg/check ./pkg/gate -count=1`,
+          recording exit codes. Build with `make build` and run
+          `./bin/backstop gate`; record its exit code and findings. No
+          cmd/backstop test file is in the diff yet, which is why the
+          dispatch tests are written in phase 3 and not phase 1.
+        files:
+          - pkg/pack/engine/binding.go
+          - pkg/pack/manifest.go
+          - pkg/packval/phase1.go
+          - pkg/check/runner.go
+          - pkg/gate/scope.go
+          - pkg/gate/step_coverage.go
+          - pkg/packval/sandbox.go
+          - pkg/packval/executor.go
+          - pkg/packval/sandbox_nonlinux.go
+          - pkg/packval/sandbox_linux.go
+        claims: [CLM-001, CLM-002, CLM-008, CLM-011, CLM-012, CLM-014]
+        depends_on: [TASK-005, TASK-006, TASK-007, TASK-017, TASK-021]
+
+  - id: phase-3
+    name: "Phase 3: Scope handoff in engine dispatch and rename-free changed files"
+    tasks:
+      - id: TASK-009
+        type: test
+        title: "Write the findings and coverage scope handoff dispatch tests"
+        description: |
+          Create cmd/backstop/pack_scope_handoff_test.go. Add a recording
+          fake runner local to this file that implements check.CommandRunner
+          and check.EnvExtender: WithExtraEnv returns a child fake sharing one
+          record; RunStdout records name, argv and the extended env and, when
+          BACKSTOP_SCOPE_FILE is set, reads that file's bytes and stats it at
+          call time; it returns an empty SARIF document. Add a second fake
+          that implements only check.CommandRunner. Build bindings
+          programmatically (engine.EngineBinding with ScopeKindProjectWide,
+          ScopeHandoff: ScopeHandoffFile, GateType findings or coverage) and a
+          pack.Manifest the way pack_gate_producer_findings_test.go and
+          pack_gate_findings_artifact_test.go do; give the coverage binding a
+          convert that emits an empty records document.
+            - TestRunFindingsEngine_ScopeHandoffFile_AllModeNoArgvPaths
+              (CLM-003): an all-mode GateScope with 100,000 Files; argv holds
+              none of them (and its length is the project-wide shape: command
+              args plus ProjectTarget when set, nothing when not; cover both),
+              env has BACKSTOP_SCOPE_MODE=all, and BACKSTOP_SCOPE_FILE is
+              absent. Run once with Producer set and once without.
+            - TestRunFindingsEngine_ScopeHandoffFile_DiffModeListsUnfilteredScope
+              (CLM-003): a diff scope holding a real file, a
+              testdata/fixture.go path and a path absent from disk; the file
+              the env names lies outside projectRoot, its bytes are exactly
+              each scope path followed by NUL in scope.Files order; mode is
+              diff; os.Stat on the recorded path fails after runFindingsEngine
+              returns. A file-mode subtest checks mode file and the same list.
+              An empty diff scope gives an existing, empty file. Producer and
+              plain branches both.
+            - TestRunFindingsEngine_ScopeHandoffAbsent_Unchanged (CLM-005): a
+              file-args binding with no ScopeHandoff and a diff scope of
+              on-disk files gets exactly the argv today's code produces
+              (command args, inputs, then the files minus testdata, in order:
+              spell the expected slice out literally), and no BACKSTOP_SCOPE_*
+              entry in its env; the plain runner (non-extending) works. A
+              project-wide binding with no ScopeHandoff likewise gets its
+              ProjectTarget argv and no extension call.
+            - TestRunFindingsEngine_NilScope_NoHandoffEnv (CLM-005): a
+              scope_handoff binding with a nil scope runs on the non-extending
+              runner without error, WithExtraEnv is never called on the
+              extending one, and no temp file is created (compare a
+              backstop-scope-* glob of os.TempDir() before and after).
+            - TestRunCoverageEngine_ScopeHandoffFile_SetsEnv (CLM-004): call
+              runCoverageEngineWithEvidence with a diff scope and an all scope,
+              producer and plain branches: env and file as in CLM-003, file
+              removed after return. Also drive dispatchPackCoverageWithEvidence
+              once to prove the scope reaches the engine through the real
+              coverage dispatch.
+            - TestRunFindingsEngine_ScopeHandoff_RunnerWithoutEnvFailsLoud
+              (CLM-006): the non-extending runner with a diff scope returns
+              an error containing the pack's NormalizedName and the engine,
+              and RunStdout was never called. Same for the coverage path.
+          Run the red command and record it (expect a compile failure: the
+          ScopeHandoff field and the new coverage signature do not exist).
+        files:
+          - cmd/backstop/pack_scope_handoff_test.go
+        claims: [CLM-003, CLM-004, CLM-005, CLM-006]
+        depends_on: [TASK-001, TASK-003]
+
+      - id: TASK-011
+        type: test
+        title: "Write the gate --all above-ARG_MAX end-to-end test"
+        description: |
+          Create cmd/backstop/gate_scope_handoff_e2e_test.go, modelled on
+          gate_issue093_e2e_test.go (synthetic local pack under
+          .backstop/packs with backstop.yml, backstop.lock and a specs/ dir;
+          driven through runGateCommand, the real root command).
+            - TestGate_ScopeHandoff_AllModeAboveArgMaxStarts (CLM-009): the
+              fixture pack declares one findings engine with scope_kind:
+              project-wide, scope_handoff: file, exempt_from_scope_filter:
+              true and a producer script that prints SARIF whose single result
+              message is "MODE=<$BACKSTOP_SCOPE_MODE> FILE=<${BACKSTOP_SCOPE_FILE:-unset}>".
+              The test computes required bytes = min(getconf ARG_MAX, 2 MiB),
+              using 2 MiB alone when getconf fails or its output does not
+              parse as a positive integer (so a huge or unlimited ARG_MAX
+              never reds the test). It generates a flat node_modules/ of files
+              with long names until the sum of (len(path)+1) over the files
+              resolveGateScopeAll would list exceeds the required bytes, and
+              t.Fatal()s (never skips) if that sum does not exceed them. Run
+              `gate --all`; assert the output contains no "never started" and
+              no "argument list too long", and contains the engine's
+              "MODE=all FILE=unset" message.
+          Run it and record the red: the engine starts today, but the message
+          reads "MODE= FILE=unset" because core sets no env yet.
+        files:
+          - cmd/backstop/gate_scope_handoff_e2e_test.go
+        claims: [CLM-009]
+        depends_on: []
+
+      - id: TASK-018
+        type: test
+        title: "Write the changedFilesAgainstOriginMain rename-free test"
+        description: |
+          Create cmd/backstop/gate_changed_files_test.go, reusing the
+          origin/main fixture shape of the existing gate_test.go test that
+          calls changedFilesAgainstOriginMain (~:407; do not edit that file).
+          Set core.quotePath true in each fixture repo.
+            - TestChangedFilesAgainstOriginMain_RenameFreeUnquotedRootRelative
+              (CLM-013): subtests: (a) commit old.go on origin/main, `git mv
+              old.go new.go` and commit on HEAD: both old.go and new.go are
+              returned; (b) a changed café.go is returned as that exact UTF-8
+              string, never quoted or octal-escaped; (c) the git repo is
+              <repo> and the project root <repo>/sub: a changed sub/x.go is
+              returned as x.go, and a change at <repo>/outside.go is not
+              returned.
+            - TestPackChildEnvironment_StripsInheritedScopeHandoff (CLM-014):
+              with BACKSTOP_SCOPE_MODE, BACKSTOP_SCOPE_FILE and an unrelated
+              variable set via t.Setenv, packChildEnvironment() contains no
+              BACKSTOP_SCOPE_MODE= or BACKSTOP_SCOPE_FILE= entry and still
+              contains the unrelated variable with its value.
+          Run the red command and record it (assertion failures: today's
+          plain `git diff --name-only` reports the rename as new.go only,
+          quotes café.go and returns toplevel-relative paths, and
+          packChildEnvironment passes both scope variables through).
+        files:
+          - cmd/backstop/gate_changed_files_test.go
+        claims: [CLM-013, CLM-014]
+        depends_on: []
+
+      - id: TASK-012
+        type: implementation
+        title: "Wire the scope handoff into both engine paths"
+        description: |
+          Create cmd/backstop/pack_scope_handoff.go with applyScopeHandoff
+          (notes); its scopeModeEnvVar and scopeFileEnvVar are defined as
+          packval.ScopeModeEnvVar and packval.ScopeFileEnvVar (TASK-021),
+          never as new string literals. Edit cmd/backstop/pack_gate.go:
+            - runFindingsEngine: call applyScopeHandoff after argv shaping
+              and the producer resolution, immediately before RunStdout, use
+              the returned runner, and `defer cleanup()`; an error returns
+              before RunStdout, naming pack and engine.
+            - runCoverageEngineWithEvidence and runCoverageEngineUsingSandbox
+              take the scope; dispatchPackCoverageWithEvidence passes it
+              (remove `_ = scope` and update the dispatchPackCoverage doc
+              comment); runCoverageEngine keeps its signature with a nil
+              scope. In runCoverageEngineUsingSandbox call applyScopeHandoff
+              once before the producer/plain split and use its runner on both
+              branches, with `defer cleanup()`.
+          Do not touch runFindingsEngine's non-project-wide argv branch (the
+          ISSUE-235 filter lives there). Run the whole cmd/backstop package;
+          no existing test changes. Make TASK-009 and TASK-011 pass without
+          editing them.
+        files:
+          - cmd/backstop/pack_scope_handoff.go
+          - cmd/backstop/pack_gate.go
+        claims: [CLM-003, CLM-004, CLM-005, CLM-006, CLM-009]
+        depends_on: [TASK-009, TASK-011, TASK-008]
+
+      - id: TASK-019
+        type: implementation
+        title: "List changed files through gate.DiffPathsSince and strip inherited scope env"
+        description: |
+          Uses gate.DiffPathsSince (created by TASK-007; pkg/gate is not
+          edited here). cmd/backstop/gate.go changedFilesAgainstOriginMain
+          (~:521-546): keep the merge-base resolution and its error messages;
+          replace the plain `git diff --name-only <base>` exec and the
+          line-splitting loop with gate.DiffPathsSince, wrapping its error as
+          "listing changed files against merge-base: %w". Return an empty,
+          non-nil slice for an empty diff, as today. Make TASK-018's test
+          pass without editing it, and keep the existing gate_test.go caller
+          green unedited.
+          cmd/backstop/gate.go packChildEnvironment (~:99-101): pass
+          packval.ScopeModeEnvVar and packval.ScopeFileEnvVar (TASK-021) to
+          check.WithoutEnvironment alongside packval.PackSandboxEnvVar, with
+          a comment saying only applyScopeHandoff sets them. Make TASK-018's
+          packChildEnvironment test pass without editing it.
+        files:
+          - cmd/backstop/gate.go
+        claims: [CLM-013, CLM-014]
+        depends_on: [TASK-018, TASK-008]
+
+      - id: TASK-013
+        type: documentation
+        title: "Document scope_handoff and its env vars in the pack guide"
+        description: |
+          docs/pack/guide.md, "Add the engine" section: add a CLAIM-039 claim
+          region (`<!-- backstop-claim: CLAIM-039 -->` ...
+          `<!-- /backstop-claim -->`, no new heading) with a short yaml
+          example (scope_kind: project-wide, scope_handoff: file, producer)
+          and plain prose: the key is valid only with project-wide; under a
+          gate scope core sets BACKSTOP_SCOPE_MODE (diff, file or all) and,
+          for diff and file, BACKSTOP_SCOPE_FILE naming a temp file of
+          project-root-relative paths, each NUL-terminated, unfiltered
+          (testdata and deleted paths included, both sides of a rename) and
+          removed after the run; under all there is no file; with no gate
+          scope, including `backstop pack test`, neither is set; no scope
+          paths are added to the command line; an older core ignores the key
+          and the engine runs its full pass.
+          docs/_data/evidence-inventory.yml: add the CLAIM-039 entry after
+          CLAIM-038 with the same fields (statement and statement_markdown
+          identical to the region text, claim_type mechanism, owner
+          /pack/guide/ author-a-pack, mechanism_summary, guarantee_boundary
+          stating that the --all file list itself is unchanged and plain
+          file-args engines are not covered, known_limitations stating that a
+          SIGINT or SIGTERM during a run can leave one small backstop-scope-*
+          file in the OS temp dir because engines run under
+          context.Background, adoption_implications, direction) and
+          evidence_refs:
+            EVIDENCE-062 cmd/backstop/pack_scope_handoff_test.go
+            EVIDENCE-064 cmd/backstop/gate_scope_handoff_e2e_test.go
+            EVIDENCE-065 pkg/pack/manifest_scope_handoff_test.go
+          EVIDENCE-063 is reserved for PLAN-ISSUE-235. Shared region,
+          coordinated with PLAN-ISSUE-235: this task writes the CLAIM-039
+          region and entry WITHOUT PLAN-ISSUE-235's sentence and WITHOUT
+          EVIDENCE-063, so the docs verifier never sees an evidence path that
+          does not exist yet. PLAN-ISSUE-235 TASK-004, in the next commit,
+          adds its sentence (missing paths and symlinks in
+          file-args argv) to the region and EVIDENCE-063
+          (cmd/backstop/pack_gate_missing_paths_test.go) to the entry. The
+          region also states the limitations: pack test sets neither
+          variable (no gate scope); inherited BACKSTOP_SCOPE_* values never
+          reach any pack child process (engines, producers, converts and
+          validators) under the gate or pack test (CLM-014); and
+          a SIGINT or SIGTERM can leave one temp file. Public repository: say
+          "a consumer repository", name no private project.
+        files:
+          - docs/pack/guide.md
+          - docs/_data/evidence-inventory.yml
+        claims: [CLM-010]
+        depends_on: [TASK-012]
+
+      - id: TASK-014
+        type: verification
+        title: "Run the dispatch and changed-files tests green and the diff-scoped gate"
+        description: |
+          Run `go test ./cmd/backstop -run 'ScopeHandoff|NilScope_NoHandoffEnv|ChangedFilesAgainstOriginMain|PackChildEnvironment_Strips' -count=1`,
+          `go test ./pkg/gate -count=1` and `go test ./cmd/backstop -count=1`,
+          recording exit codes. `make build`, then `./bin/backstop gate`;
+          record exit code and findings.
+        files:
+          - cmd/backstop/pack_scope_handoff.go
+          - cmd/backstop/pack_gate.go
+          - cmd/backstop/gate.go
+          - cmd/backstop/pack_scope_handoff_test.go
+          - cmd/backstop/gate_scope_handoff_e2e_test.go
+          - cmd/backstop/gate_changed_files_test.go
+        claims: [CLM-003, CLM-004, CLM-005, CLM-006, CLM-009, CLM-013, CLM-014]
+        depends_on: [TASK-012, TASK-013, TASK-019]
+
+  - id: phase-4
+    name: "Phase 4: Full verification"
+    tasks:
+      - id: TASK-015
+        type: verification
+        title: "Run the full suite, the full gate, the docs verifiers and plan validation"
+        description: |
+          On the branch HEAD with every task applied:
+            - `go test ./...` and `go vet ./...` (record exit codes);
+            - `make build`, then `./bin/backstop gate --all` (record exit
+              code and findings);
+            - scripts/verify-public-product-model.sh and each
+              scripts/tests/public-product-model/verify-*.sh (record each
+              exit code);
+            - `./bin/backstop artifact validate --plan PLAN-ISSUE-234` and
+              `./bin/backstop artifact validate --issue ISSUE-234`.
+          Confirm this plan's commit holds only files in this plan's own
+          allowlist plus the issue and plan files
+          (issues/ISSUE-234-engine-scope-handoff-by-file.issue.md and this
+          plan); PLAN-ISSUE-235's files are not in it, and its TASK-006
+          checks its own commit. Also confirm
+          resolveGateScopeAll is untouched (CLM-010). Name for the
+          orchestrator, which runs it: the regression comparison of this
+          binary against the da1a8a7 binary across every pack repository
+          (pack check, pack test, selftest). Report any failure as a blocker;
+          never waive one. Hand logs and diff to an independent reviewer and
+          repeat review until it comes back CLEAN. Leave plan and issue
+          statuses unchanged.
+        files:
+          - pkg/pack/engine/binding.go
+          - pkg/pack/manifest.go
+          - pkg/packval/phase1.go
+          - pkg/check/runner.go
+          - pkg/gate/scope.go
+          - pkg/gate/step_coverage.go
+          - cmd/backstop/pack_scope_handoff.go
+          - cmd/backstop/pack_gate.go
+          - cmd/backstop/gate.go
+          - pkg/packval/sandbox.go
+          - pkg/packval/executor.go
+          - pkg/packval/sandbox_nonlinux.go
+          - pkg/packval/sandbox_linux.go
+          - docs/pack/guide.md
+          - docs/_data/evidence-inventory.yml
+          - plans/PLAN-ISSUE-234-engine-scope-handoff-by-file.plan.yml
+        claims: [CLM-001, CLM-002, CLM-003, CLM-004, CLM-005, CLM-006, CLM-008, CLM-009, CLM-010, CLM-011, CLM-012, CLM-013, CLM-014]
+        depends_on: [TASK-012, TASK-013, TASK-014, TASK-019]

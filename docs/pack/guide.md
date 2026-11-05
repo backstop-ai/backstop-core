@@ -148,6 +148,21 @@ An engine with `crash_guard: true` uses the same set: a listed status with no fi
 **Behavior change (next minor release):** findings engines that exit non-zero with empty output now fail, with a message naming the status and the `success_exit_codes` line to declare when that status is a legitimate no-findings result.
 <!-- /backstop-claim -->
 
+<!-- backstop-claim: CLAIM-039 -->
+An engine that runs once for the whole project can still need to know what a diff-scoped gate covers. A test selector, for example, has to know which files changed. Declare `scope_handoff: file` and Backstop hands the gate scope to the engine in its environment, not on its command line:
+
+```yaml
+engines:
+  my-tests:
+    command: my-test-runner run
+    producer: scripts/select-and-run.sh
+    scope_kind: project-wide
+    scope_handoff: file
+```
+
+The key is valid only with `scope_kind: project-wide`. Any other value, or any other scope kind, fails the manifest. Under a gate scope Backstop sets `BACKSTOP_SCOPE_MODE` to `diff`, `file` or `all`. For `diff` and `file` it also sets `BACKSTOP_SCOPE_FILE`, which names a temporary file outside the project. That file holds every path in the scope, relative to the project root, each followed by one NUL byte. The list is unfiltered: `testdata` paths and deleted paths (including a renamed file's old path) are in it. Backstop removes the file after the run. Under `all` there is no file, because the mode already says the whole project is in scope. With no gate scope neither variable is set, and that includes `backstop pack test`, which runs engines without one. A value of either variable inherited from a parent process never reaches any pack child process: an engine, a producer, a convert or a validator. No scope paths are added to the command line, so the scope size never affects it. An older Backstop ignores the key, and the engine runs its full pass. If the gate is killed by a signal mid-run, one small `backstop-scope-*` file can be left in the system temporary directory.
+<!-- /backstop-claim -->
+
 ### Define claims
 
 A claim is the definition of what must be true. Declare it on the rule with an `id`, `text`, and both fixture polarities. There is no separate claims list.

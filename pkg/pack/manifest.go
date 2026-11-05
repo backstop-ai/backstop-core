@@ -113,11 +113,15 @@ type EngineSpec struct {
 	Producer       string `yaml:"producer"`
 	StdoutArtifact string `yaml:"stdout_artifact"`
 	ScopeKind      string `yaml:"scope_kind"`
-	Category       string `yaml:"category"`
-	GateType       string `yaml:"gate_type"`
-	StrictSarif    bool   `yaml:"strict_sarif"`
-	PackageScoped  bool   `yaml:"package_scoped"`
-	ProjectTarget  string `yaml:"project_target"`
+	// ScopeHandoff is the optional out-of-band scope declaration (ISSUE-234):
+	// "file" or absent, valid only with scope_kind: project-wide. Resolved and
+	// validated in parseEngineSpec so the non-strict decode never drops it.
+	ScopeHandoff  string `yaml:"scope_handoff"`
+	Category      string `yaml:"category"`
+	GateType      string `yaml:"gate_type"`
+	StrictSarif   bool   `yaml:"strict_sarif"`
+	PackageScoped bool   `yaml:"package_scoped"`
+	ProjectTarget string `yaml:"project_target"`
 	// CrashGuard marks a findings engine whose non-zero exit with no parseable
 	// findings is a CRASH, not a finding-free green (the go build/test passes set
 	// it). It is DATA the go-toolchain pack declares so the toolchain's crash
@@ -603,8 +607,9 @@ func validateEngine(name string, declared map[string]engine.EngineBinding) error
 // parseEngineSpec converts a pack-declared EngineSpec (the yaml-tagged engines:
 // block surface) into a resolved engine.EngineBinding, resolving every
 // string-enum spelling through its fail-loud parser (SPEC-035 REQ-001/CLM-001).
-// An unrecognized input_mode, scope_kind, category, or gate_type is a blocking
-// config error — no silent default (CLM-021 for gate_type).
+// An unrecognized input_mode, scope_kind, scope_handoff, category, or gate_type is
+// a blocking config error — no silent default (CLM-021 for gate_type) — and so is a
+// scope_handoff on a scope_kind other than project-wide (ISSUE-234).
 func parseEngineSpec(spec EngineSpec) (engine.EngineBinding, error) {
 	binding := engine.EngineBinding{
 		Command:               spec.Command,
@@ -633,6 +638,12 @@ func parseEngineSpec(spec EngineSpec) (engine.EngineBinding, error) {
 	}
 	binding.ScopeKind = scopeKind
 
+	scopeHandoff, err := engine.ParseScopeHandoff(spec.ScopeHandoff)
+	if err != nil {
+		return engine.EngineBinding{}, fmt.Errorf("parse scope_handoff: %w", err)
+	}
+	binding.ScopeHandoff = scopeHandoff
+
 	category, err := parseEngineCategory(spec.Category)
 	if err != nil {
 		return engine.EngineBinding{}, fmt.Errorf("parse category: %w", err)
@@ -651,6 +662,11 @@ func parseEngineSpec(spec EngineSpec) (engine.EngineBinding, error) {
 
 	if spec.FieldContract != nil {
 		binding.FieldContract = *spec.FieldContract
+	}
+
+	// After every field it reads is resolved (scope_kind, input_mode, command).
+	if err := engine.ValidateScopeHandoff(binding); err != nil {
+		return engine.EngineBinding{}, fmt.Errorf("parse scope_handoff: %w", err)
 	}
 
 	return binding, nil
