@@ -34,4 +34,12 @@ func TestContractSignature_RenamedAwayFileIsEvaluated(t *testing.T) {
 	if len(res.Violations) != 1 || res.Violations[0].File != "old.go" {
 		t.Errorf("the contract on the renamed-away old.go must be evaluated and fail, got %+v (scope %#v)", res.Violations, scope.Files)
 	}
+
+	// Control: a scope holding only new.go (what a rename-detecting scope produced)
+	// skips the old.go entry, so the evaluation above is the scope's doing, not the
+	// step ignoring its scope.
+	newOnly := newGateScope(repo, GateScopeModeDiff, []string{"new.go"}, nil)
+	if control := StepContractSignatureScopedFunc(results, newOnly)(context.Background()); len(control.Violations) != 0 {
+		t.Errorf("with only new.go in scope the old.go contract must be skipped, got %+v", control.Violations)
+	}
 }

@@ -69,6 +69,42 @@ func TestPhase1_ScopeHandoffRequiresProjectWide(t *testing.T) {
 			t.Errorf("phase1-structural reports %d checks, want 7 (engine-scope-handoff added)", p1.Checks)
 		}
 	})
+	t.Run("validator-driven engine + file", func(t *testing.T) {
+		dir := t.TempDir()
+		body := `name: acme/scope-handoff
+version: 1.0.0
+language: generic
+archetype: enforcement
+description: ISSUE-234 phase1 fixture
+engines:
+  tool:
+    command: ""
+    input_mode: none
+    scope_kind: project-wide
+    scope_handoff: file
+    gate_type: findings
+content:
+  ruleset:
+    version: 1.0.0
+    rules:
+      - id: marker
+        engine: tool
+        risk_class: correctness
+`
+		if err := os.WriteFile(filepath.Join(dir, "pack.yml"), []byte(body), 0o644); err != nil {
+			t.Fatalf("write pack.yml: %v", err)
+		}
+		p1 := secP1Phase(t, NewPipeline(dir, PipelineOptions{Mode: "check"}).Run(), "phase1-structural")
+		named := false
+		for _, e := range p1.Errors {
+			if e.Check == "engine-scope-handoff" && e.ManifestPath == "engines.tool.scope_handoff" {
+				named = true
+			}
+		}
+		if p1.Status != "fail" || !named {
+			t.Errorf("a validator-driven engine must reject scope_handoff, got %q %+v", p1.Status, p1.Errors)
+		}
+	})
 	t.Run("unknown value", func(t *testing.T) {
 		res := NewPipeline(shP1PackDir(t, "scope_kind: project-wide", "scope_handoff: bogus"), PipelineOptions{Mode: "check"}).Run()
 		p1 := secP1Phase(t, res, "phase1-structural")

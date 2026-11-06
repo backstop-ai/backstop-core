@@ -220,6 +220,21 @@ notes: |
       also make diff-scope filtering match findings that were silently
       filtered out before, and let rule-set seeding see backstop.yml.
 
+  Implementation deviations (recorded from implementation review):
+    - E2E ARG_MAX: TestGate_ScopeHandoff_AllModeAboveArgMaxStarts does not
+      call getconf, because backstop-self's no-baked-tool-exec rule flags
+      exec.Command("getconf"). The fixture always exceeds 2 MiB, which is at
+      least min(ARG_MAX, 2 MiB) on every host, and the test t.Fatal()s if it
+      does not. CLM-009 holds as worded.
+    - Hand-built scopes: the dispatch tests (TASK-009) and the coverage
+      rename test (TASK-016) build GateScope values by hand (the diffScope
+      helper or a literal) instead of computing them from a repository. The
+      rename-free scope itself is covered end to end by TASK-004's
+      ComputeGateScope tests and by TASK-016's contract test, which does use
+      ComputeGateScope. That contract test also has a control subtest: with
+      only new.go in scope, the old.go entry is skipped. Mutation-checked in
+      implementation review: making the step ignore its scope turns it red.
+
   Residuals (known limitations, recorded, not fixed here):
     - Temp file on signal: the gate runs engines with context.Background, so
       a SIGINT or SIGTERM during a scope_handoff run can leave one small
@@ -350,11 +365,11 @@ notes: |
       no scope paths anyway, so the engine starts. The test must assert
       BACKSTOP_SCOPE_MODE=all and no BACKSTOP_SCOPE_FILE (seen by the engine)
       so it is red before TASK-012. It must not red on a host whose ARG_MAX
-      is huge or unlimited: required bytes = min(getconf ARG_MAX, 2 MiB),
-      or 2 MiB alone when getconf fails or prints something that is not a
-      number; the fixture is generated to exceed the required bytes, and the
-      test t.Fatal()s (never skips) if the joined --all path bytes do not
-      exceed them (TASK-011).
+      is huge or unlimited. The test does not call getconf (backstop-self's
+      no-baked-tool-exec rule flags exec.Command("getconf")): the fixture
+      always exceeds 2 MiB of joined --all path bytes, which is at least
+      min(ARG_MAX, 2 MiB) on every host, and the test t.Fatal()s (never
+      skips) if it does not (TASK-011; implementation deviation, see notes).
     - Paths with a leading or trailing space, and non-ASCII paths, must reach
       GateScope.Files byte-exact through newGateScope / NormalizePath, which
       only Clean and ToSlash a path (NormalizePath's TrimSpace is an
@@ -839,13 +854,14 @@ phases:
               project-wide, scope_handoff: file, exempt_from_scope_filter:
               true and a producer script that prints SARIF whose single result
               message is "MODE=<$BACKSTOP_SCOPE_MODE> FILE=<${BACKSTOP_SCOPE_FILE:-unset}>".
-              The test computes required bytes = min(getconf ARG_MAX, 2 MiB),
-              using 2 MiB alone when getconf fails or its output does not
-              parse as a positive integer (so a huge or unlimited ARG_MAX
-              never reds the test). It generates a flat node_modules/ of files
-              with long names until the sum of (len(path)+1) over the files
-              resolveGateScopeAll would list exceeds the required bytes, and
-              t.Fatal()s (never skips) if that sum does not exceed them. Run
+              The test does not call getconf (backstop-self's
+              no-baked-tool-exec rule flags exec.Command("getconf")). It
+              generates a flat node_modules/ of files with long names until
+              the sum of (len(path)+1) over the files resolveGateScopeAll
+              would list exceeds 2 MiB, which is at least min(ARG_MAX, 2 MiB)
+              on every host (so a huge or unlimited ARG_MAX never reds the
+              test), and t.Fatal()s (never skips) if that sum does not exceed
+              2 MiB. Run
               `gate --all`; assert the output contains no "never started" and
               no "argument list too long", and contains the engine's
               "MODE=all FILE=unset" message.

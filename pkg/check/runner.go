@@ -40,7 +40,7 @@ type EnvExtender interface {
 	WithExtraEnv(extra ...string) CommandRunner
 }
 
-// WithExtraEnv returns a NEW runner with the same Dir whose environment is the base
+// WithExtraEnv returns a NEW runner, a copy of the receiver, whose environment is the base
 // (a copy of Env, or the parent environment when Env is nil) with every entry whose
 // key an extra entry names removed, followed by the extras — so a value core sets
 // is the only one the child sees. The receiver is never modified.
@@ -54,8 +54,9 @@ func (r *ExecCommandRunner) WithExtraEnv(extra ...string) CommandRunner {
 		key, _, _ := strings.Cut(entry, "=")
 		keys = append(keys, key)
 	}
-	env := append(WithoutEnvironment(base, keys...), extra...)
-	return &ExecCommandRunner{Dir: r.Dir, Env: env}
+	extended := *r
+	extended.Env = append(WithoutEnvironment(base, keys...), extra...)
+	return &extended
 }
 
 // WithoutEnvironment returns a fresh environment with every entry whose key

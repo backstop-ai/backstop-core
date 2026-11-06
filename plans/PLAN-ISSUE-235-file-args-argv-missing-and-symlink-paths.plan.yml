@@ -185,6 +185,15 @@ notes: |
       TestRunFindingsEngine_FileArgs_DropsMissingAndSymlinkPaths
         (CLM-001, CLM-002, CLM-003)
 
+  Recorded deviation (implementation review, 2026-11-05): TASK-001's test
+  builds its GateScope by hand with the diffScope helper. It does not compute
+  the scope from a repository with real deletions and renames. That path was
+  covered end to end by the cross-pack regression comparison, as reported by
+  the coordinating agent: real `git rm` and `git mv` on throwaway consumers of
+  the semgrep packs, where the old core reported 0 findings and the new core
+  reported the same findings as the control. No automated test in this plan
+  pins that end-to-end path.
+
   Existing tests: with narrow-only semantics, a test whose only paths are
   missing from disk gets its list unchanged, so no fixture edit is planned.
   TASK-003 audits that, and any existing test that breaks is a scope change:

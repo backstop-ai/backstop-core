@@ -233,6 +233,22 @@ func TestRunFindingsEngine_ScopeHandoffAbsent_Unchanged(t *testing.T) {
 		if rec.calls[0].name != name || !reflect.DeepEqual(rec.calls[0].args, want) {
 			t.Errorf("invocation = %s %v, want %s %v", rec.calls[0].name, rec.calls[0].args, name, want)
 		}
+		// The same dispatch on a runner that could carry env: it is never extended,
+		// so no BACKSTOP_SCOPE_* entry reaches the child.
+		ext := newExtendingRunner(`{"version":"2.1.0","runs":[]}`)
+		if _, err := dispatchPackEngines(manifests, packsDir, projectRoot, diffScope(projectRoot, "a.go", "pkg/testdata/x.go", "b.go"), ext); err != nil {
+			t.Fatalf("dispatchPackEngines: %v", err)
+		}
+		if ext.rec.extendCalls != 0 {
+			t.Errorf("a file-args engine without scope_handoff must not have its environment extended (%d calls)", ext.rec.extendCalls)
+		}
+		for _, call := range ext.rec.calls {
+			for _, entry := range call.env {
+				if strings.HasPrefix(entry, "BACKSTOP_SCOPE_") {
+					t.Errorf("unexpected scope env %q reached the child", entry)
+				}
+			}
+		}
 	})
 	t.Run("project-wide", func(t *testing.T) {
 		packsDir, manifest := producerFindingsPack(t, "", func(b *engine.EngineBinding) { b.ProjectTarget = "./..." })
