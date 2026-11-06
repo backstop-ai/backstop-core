@@ -910,6 +910,12 @@ func runFindingsEngine(manifest *pack.Manifest, packRoot, projectRoot string, sc
 		// planted rule-violations live there and are NOT real findings. This
 		// NARROWS the target list; it never widens it.
 		//
+		// Missing paths and symlinks are dropped when real files remain (ISSUE-235,
+		// excludeUnscannablePaths): handed a deleted file — with a rename-free scope,
+		// a renamed file's old path too — or any symlink, semgrep fails the WHOLE
+		// invocation ("Invalid scanning root") with zero results for the files that
+		// do exist.
+		//
 		// ANTI-FALLBACK (the ISSUE-010 CLM-003 contract, preserved by
 		// construction): when the resulting list is EMPTY, NOTHING is appended —
 		// the engine scans nothing and yields zero findings. It must NEVER fall
@@ -923,7 +929,7 @@ func runFindingsEngine(manifest *pack.Manifest, packRoot, projectRoot string, sc
 		if scope == nil {
 			cmdArgs = append(cmdArgs, projectRoot)
 		} else {
-			cmdArgs = append(cmdArgs, excludeTestdataPaths(scope.Files)...)
+			cmdArgs = append(cmdArgs, excludeUnscannablePaths(projectRoot, excludeTestdataPaths(scope.Files))...)
 		}
 	}
 
@@ -939,7 +945,7 @@ func runFindingsEngine(manifest *pack.Manifest, packRoot, projectRoot string, sc
 	//
 	// THE ASYMMETRY WITH runCoverageEngine IS DELIBERATE, NOT AN INCONSISTENCY.
 	// The coverage producer is invoked BARE — it shapes its own whole invocation.
-	// A findings producer must NOT, because the findings path owns four scope
+	// A findings producer must NOT, because the findings path owns five scope
 	// contracts the coverage path has never had, every one of which would silently
 	// evaporate the moment a pack declared a producer:
 	//
@@ -947,6 +953,8 @@ func runFindingsEngine(manifest *pack.Manifest, packRoot, projectRoot string, sc
 	//     ANTI-FALLBACK rule (an empty target list means scan NOTHING, never the
 	//     whole repo);
 	//   - excludeTestdataPaths (ISSUE-040);
+	//   - excludeUnscannablePaths (ISSUE-235): missing paths and symlinks dropped
+	//     while a real path remains;
 	//   - fileModeTestTargets — `gate --file` narrows a package_scoped engine to the
 	//     scoped files' packages (SPEC-034 REQ-010/CLM-035), and SKIPS the engine
 	//     outright when the dispatching pack's declared classification claims none
@@ -1223,6 +1231,30 @@ func excludeTestdataPaths(files []string) []string {
 			continue
 		}
 		kept = append(kept, f)
+	}
+	return kept
+}
+
+// excludeUnscannablePaths drops the scope paths that are missing from disk or are
+// symlinks — but only when at least one path remains (ISSUE-235). Handed a missing
+// path or ANY symlink alongside real files, semgrep fails the WHOLE invocation
+// ("Invalid scanning root") and reports zero results for the files that do exist;
+// dropping them lets those findings through. When nothing would remain, the list
+// is returned UNCHANGED: there is nothing real to find, and an engine handed no
+// target at all would scan its whole working directory instead. Directories are
+// kept: a contract's absence scope may be one. A symlink's target is scanned when
+// the target itself is in scope. Like excludeTestdataPaths it only NARROWS.
+func excludeUnscannablePaths(projectRoot string, files []string) []string {
+	kept := make([]string, 0, len(files))
+	for _, f := range files {
+		info, err := os.Lstat(filepath.Join(projectRoot, filepath.FromSlash(f)))
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	if len(kept) == 0 {
+		return files
 	}
 	return kept
 }

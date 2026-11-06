@@ -161,6 +161,8 @@ engines:
 ```
 
 The key is valid only with `scope_kind: project-wide`. Any other value, or any other scope kind, fails the manifest. Under a gate scope Backstop sets `BACKSTOP_SCOPE_MODE` to `diff`, `file` or `all`. For `diff` and `file` it also sets `BACKSTOP_SCOPE_FILE`, which names a temporary file outside the project. That file holds every path in the scope, relative to the project root, each followed by one NUL byte. The list is unfiltered: `testdata` paths and deleted paths (including a renamed file's old path) are in it. Backstop removes the file after the run. Under `all` there is no file, because the mode already says the whole project is in scope. With no gate scope neither variable is set, and that includes `backstop pack test`, which runs engines without one. A value of either variable inherited from a parent process never reaches any pack child process: an engine, a producer, a convert or a validator. No scope paths are added to the command line, so the scope size never affects it. An older Backstop ignores the key, and the engine runs its full pass. If the gate is killed by a signal mid-run, one small `backstop-scope-*` file can be left in the system temporary directory.
+
+While at least one real file remains in the scope, a `file-args` engine never receives a scope path that is missing from disk, or a symlink: handed one, some tools fail the whole run and report nothing for the real files. A symlink's target is scanned when the target itself is in scope.
 <!-- /backstop-claim -->
 
 ### Define claims

@@ -1,0 +1,425 @@
+---
+plan_id: PLAN-ISSUE-235
+spec_id: ISSUE-235
+created: "2026-11-03"
+status: draft
+target_repo: backstop-core
+target_module: github.com/backstop-ai/backstop-core
+coverage_threshold: 90
+test_command: ./bin/backstop gate --all
+notes: |
+  ISSUE-235: core appends the gate scope's files to every file-args engine's
+  argv (cmd/backstop/pack_gate.go, runFindingsEngine, the non-project-wide
+  branch, after excludeTestdataPaths). The scope includes deleted files and
+  can include symlinks. Neither is a valid scan target for every tool. Core
+  accepts a non-zero exit with a non-empty SARIF payload, so for semgrep a
+  diff that deletes a file, or has a symlink in scope, silently blanks every
+  semgrep finding for the whole diff. A rename-free scope (ISSUE-234) makes
+  this more frequent: every rename's old path becomes a deleted path in scope.
+
+  Probe (from the issue; semgrep 1.156.0, ast-grep 0.43.0, BSD grep 2.6.0;
+  a.go holds one finding, the command line carries one extra target):
+
+    | tool (as packs invoke it)        | extra = missing file                                | extra = symlink to a real file                                  | extra = dangling symlink |
+    | -------------------------------- | --------------------------------------------------- | --------------------------------------------------------------- | ------------------------ |
+    | semgrep --sarif --quiet --config | exit 2, 0 results, "Invalid scanning root: gone.go" | exit 2, 0 results ("... is a symbolic link. Semgrep skips ...") | exit 2, 0 results        |
+    | ast-grep scan --json --config    | exit 1, finding kept                                | finding kept, link target scanned too                           | finding kept             |
+    | ast-grep run --json --pattern    | exit 0, finding kept                                | kept, link target scanned too                                   | kept                     |
+    | grep -rn -H -I -e                | exit 2, finding kept                                | exit 0, link skipped                                            | exit 0                   |
+
+  Authoring base: branch feat/scope-handoff-file at 01bfc9e (= origin/main),
+  working tree shared with the in-progress PLAN-ISSUE-234.
+
+  Existence-in-world: grep of plans/, specs/ and issues/ (committed and
+  working tree) for ISSUE-235, excludeMissingPaths, symlink and deleted-path.
+  At first check PLAN-ISSUE-234 still owned this filter (its CLM-007,
+  TASK-010 and TASK-012, with a test asserting that a dangling symlink is
+  KEPT), which conflicts with this issue. Before this plan was written,
+  PLAN-ISSUE-234 was re-scoped by its owner: its notes now say the
+  missing-path and symlink argv filter is ISSUE-235 / PLAN-ISSUE-235, its
+  TASK-012 does not touch that branch, and the old
+  cmd/backstop/pack_gate_deleted_paths_test.go is gone from the working tree.
+  This plan is the only owner of the filter.
+
+  Pre-plan work in the working tree (surfaced, not triaged): one minute after
+  this plan's ID was reserved, and before this plan was written or validated,
+  draft ISSUE-235 hunks appeared in cmd/backstop/pack_gate.go, a draft
+  cmd/backstop/pack_gate_missing_paths_test.go, and draft docs hunks. They
+  are an unreviewed draft, reviewed against this plan, never assumed done.
+
+  Commit order and red baseline (binding):
+    1. PLAN-ISSUE-234 is committed first, as its own commit, with none of
+       ISSUE-235's hunks in it. Before that commit the implementer moves the
+       draft ISSUE-235 hunks aside, saving each to a file OUTSIDE the
+       repository and removing it from the working tree:
+         - cmd/backstop/pack_gate.go: the argv-branch change, its comment
+           sentence and the filter helper;
+         - cmd/backstop/pack_gate_missing_paths_test.go (the whole draft file);
+         - docs/pack/guide.md: the CLAIM-039 sentence on missing paths and
+           symlinks;
+         - docs/_data/evidence-inventory.yml: the matching text in
+           CLAIM-039's statement and statement_markdown, the
+           mechanism_summary clause, the guarantee_boundary change, the two
+           known_limitations sentences TASK-004 appends, and the EVIDENCE-063
+           entry. The PLAN-ISSUE-234 commit carries none of them.
+       Confirm with `git diff --cached` that the PLAN-ISSUE-234 commit holds
+       no ISSUE-235 hunk (and that the docs verifiers still pass on it, since
+       statement_markdown must stay byte-equal to the region), and record
+       that commit's SHA as the red baseline.
+    2. TASK-001 adds the test file on top of that commit and records the red
+       there, with pack_gate.go exactly as committed.
+    3. TASK-002 re-applies the saved pack_gate.go hunks and brings them in
+       line with this plan. TASK-004 re-applies the docs hunks, brought in
+       line with this plan.
+  Committing needs the founder's commit authorization in force for this
+  series; this plan does not grant it.
+
+  PRECONDITION: the filter resolves each scope path against the project root,
+  which is correct only once scope paths are project-root-relative. That is
+  PLAN-ISSUE-234 TASK-007 (diff scope computed with `git diff --relative`,
+  NUL-split, rename-free). On origin/main, scope paths are relative to the git
+  toplevel, so for a project in a subdirectory of its repository every path
+  would fail Lstat. The commit order above satisfies this: PLAN-ISSUE-234,
+  PLAN-ISSUE-234 TASK-007 included, is committed before TASK-002 starts.
+  Re-run TASK-001's green after any rebase that touches pack_gate.go.
+
+  Design (decided; binding; round-3 redesign):
+    - In runFindingsEngine's non-project-wide branch, after
+      excludeTestdataPaths, apply a new helper
+      excludeUnscannablePaths(projectRoot, files []string) []string.
+    - A path is scannable when
+      os.Lstat(filepath.Join(projectRoot, filepath.FromSlash(p))) succeeds and
+      its mode has no os.ModeSymlink. Directories are KEPT, because a contract
+      absence scope may be a directory.
+    - Narrow-only: when at least one scannable path remains, the helper
+      returns the scannable paths in input order. When none would remain, it
+      returns the input list UNCHANGED, exactly today's behaviour: there is
+      nothing real to find, and an empty target list would make the tool scan
+      its whole working directory.
+    - No skip, no advisory and no new warning. The engine is dispatched
+      exactly as today in every case; only the target list narrows.
+    - The ANTI-FALLBACK comment block gains one sentence naming the filter and
+      its narrow-only rule. An already-empty list (empty diff intersection,
+      testdata-only diff) still appends nothing; projectRoot is never a target
+      from this branch.
+    - The nil-scope branch (projectRoot target) is unchanged.
+    - Only argv is filtered. GateScope.Files, the ISSUE-234 handoff file and
+      every other dimension are unchanged.
+
+  Other production callers of this branch (no change needed; reasoning
+  recorded):
+    - Contract step, dispatchContractEntryWithSandbox (cmd/backstop/gate.go
+      ~:1972-2031): it builds a file-mode scope over an absence entry's file
+      or directory and sets Matched = len(violations) > 0. The target is
+      os.Stat-ed first, and a lone missing target already returns
+      Scanned:false before dispatch. A lone symlink or directory target is a
+      single-path list: a directory is kept, and a symlink is the only path,
+      so nothing would remain and the list passes unchanged. The contract
+      verdict is therefore unchanged.
+    - test_substantiveness step (cmd/backstop/gate.go ~:1546): it dispatches
+      with the gate scope and routes only role-tagged findings
+      (RouteSubstantivenessFindings). An all-unscannable list is passed
+      unchanged. A mixed list loses missing paths, which have nothing to
+      scan, and symlinks. Symlinks are NOT nothing to scan here: the
+      substantiveness pack runs `ast-grep scan --json`, which scans a
+      symlink's target through the link (probe table). So a symlinked test
+      file in a scope that also holds a real file is no longer scanned: its
+      hollow-test findings are lost (a failure can become a pass), and its
+      referenced-symbol extraction comes back empty
+      (pkg/gate/substantiveness_join.go ~:270-277). Recorded as a residual
+      and as intended difference (b).
+
+  Residual (accepted):
+    - A changed symlink is no longer scanned through the link while a real
+      file remains in scope. Its target is scanned when the target itself is
+      in scope.
+    - When every scoped path is missing or a symlink, the list is passed as
+      before, so semgrep still reports zero results with exit 2 for that
+      engine. There is nothing real to find in that case.
+    - A symlinked test file in a scope that also holds a real file is no
+      longer checked by test_substantiveness: its hollow-test findings and
+      its referenced-symbol extraction are lost, so a failure can become a
+      pass. Rare; the symlink's target is checked whenever the target itself
+      is in scope.
+    - grep's exit 2 on a missing path, accepted today because its payload is
+      non-empty, no longer happens while a real file remains.
+    - The filter costs one Lstat per scoped path per file-args engine, which
+      is noticeable on a large `--all` list (every non-hidden file in the
+      project).
+    - Pre-existing, not changed here: when the list is already empty before
+      this filter (empty intersection or testdata-only diff), the engine is
+      dispatched with no target, so the tool scans its working directory. The
+      diff-scope filter then drops the out-of-scope findings, so the cost is
+      time, not the verdict.
+
+  Intended difference (behaviour change compared with origin/main,
+  deliberate; covered by CLM-001 and
+  TestRunFindingsEngine_FileArgs_DropsMissingAndSymlinkPaths). A regression
+  comparison reads it as intended, not as a regression:
+    (a) For every scope that carries a file list (diff, --base, --file and
+        --all), a scope mixing real files with missing paths or symlinks now
+        reports semgrep's findings on the real files, where before it
+        reported none ("Invalid scanning root" or "Semgrep skips symbolic
+        links", exit 2, zero results). A gate that passed green can now fail
+        on real findings.
+    (b) A symlinked test file in a scope that also holds a real file is no
+        longer checked by test_substantiveness (ast-grep used to scan its
+        target through the link): its hollow-test findings and its
+        referenced-symbol extraction are lost, so a failure can become a
+        pass. Rare; the symlink's target is checked whenever the target
+        itself is in scope.
+
+  Acceptance claims:
+    CLM-001: while at least one path in the list is on disk and not a
+      symlink, a file-args engine's argv carries no missing path and no
+      symlink (valid or dangling); kept paths, directories included, keep
+      their input order.
+    CLM-002: when a non-empty list would lose every path, argv carries the
+      list exactly as before: never empty, never the project root.
+    CLM-003: the existing testdata exclusion and its order (excludeTestdataPaths
+      first, then this filter) are unchanged; an existing testdata path is
+      still dropped, and an already-empty list behaves as today.
+
+  Mandated test and where it lives:
+    cmd/backstop/pack_gate_missing_paths_test.go:
+      TestRunFindingsEngine_FileArgs_DropsMissingAndSymlinkPaths
+        (CLM-001, CLM-002, CLM-003)
+
+  Existing tests: with narrow-only semantics, a test whose only paths are
+  missing from disk gets its list unchanged, so no fixture edit is planned.
+  TASK-003 audits that, and any existing test that breaks is a scope change:
+  stop for review.
+
+  Red / green commands (a backstop binary built from this branch for every
+  `backstop` command):
+    red:   go test ./cmd/backstop -run TestRunFindingsEngine_FileArgs_DropsMissingAndSymlinkPaths -count=1
+           at the PLAN-ISSUE-234 commit (red = assertion failure, never a
+           compile failure)
+    green: the same command passing, plus go test ./cmd/backstop -count=1
+    docs:  scripts/verify-public-product-model.sh and each
+           scripts/tests/public-product-model/verify-*.sh
+    gate:  `./bin/backstop gate` (middle, TASK-005), `./bin/backstop gate --all`
+           (final, TASK-006), both from `make build` on this branch.
+
+  File allowlist:
+    production: cmd/backstop/pack_gate.go (the argv branch, its ANTI-FALLBACK
+      comment, the producer-split comment's count of scope contracts
+      (~:931-947, "four" becomes "five") and the new helper only), edited
+      only in TASK-002
+    tests (new): cmd/backstop/pack_gate_missing_paths_test.go (TASK-001)
+    docs (TASK-004): docs/pack/guide.md (one sentence in the CLAIM-039
+      region) and docs/_data/evidence-inventory.yml (CLAIM-039's statement,
+      statement_markdown, mechanism_summary, guarantee_boundary,
+      known_limitations and EVIDENCE-063), coordinated with PLAN-ISSUE-234
+      TASK-013
+    run only, never edited: every existing test file in cmd/backstop
+      (pack_gate_scope_test.go's scopeTargetRunner, semgrepScopeManifest and
+      diffScope, and dispatch_engines_test.go's writeFileStr and mkDirAll, are
+      reused), and
+      the verifier scripts
+    The plan file is touched only by validation. Any other file needing a
+    change, including any existing test, is a scope change: stop and report
+    it for review.
+
+  Docs: in the commit after PLAN-ISSUE-234, TASK-004 ADDS to the CLAIM-039
+  region in docs/pack/guide.md the sentence: "While at least one real file
+  remains in the scope, a `file-args` engine never receives a scope path that
+  is missing from disk, or a symlink: handed one, some tools fail the whole
+  run and report nothing for the real files. A symlink's target is scanned
+  when the target itself is in scope." The public-product-model verifier
+  accepts docs prose only inside a registered claim region or on its
+  allowance list, so the sentence goes inside the region. CLAIM-039's
+  statement_markdown must stay byte-equal to the region: that is what
+  scripts/verify-public-product-model.sh (~:559) checks. Keeping `statement`
+  equal to it as well is convention only; the verifier does not check it.
+phases:
+  - id: phase-1
+    name: "Phase 1: Red test at the PLAN-ISSUE-234 commit, narrow the argv, audit existing tests"
+    tasks:
+      - id: TASK-001
+        type: test
+        title: "Write TestRunFindingsEngine_FileArgs_DropsMissingAndSymlinkPaths and record its red"
+        description: |
+          Baseline: the PLAN-ISSUE-234 commit, made with the draft ISSUE-235
+          hunks moved aside as described in notes ("Commit order and red
+          baseline"). pack_gate.go stays exactly as committed there.
+          Add cmd/backstop/pack_gate_missing_paths_test.go on top (the draft
+          moved aside matches this description), reusing scopeTargetRunner,
+          semgrepScopeManifest and diffScope from pack_gate_scope_test.go and
+          writeFileStr and mkDirAll from dispatch_engines_test.go (do not edit those
+          files). Drive dispatchPackEngines with a diff scope and assert the
+          recorded scan targets. Subtests:
+            - mixed (CLM-001): a.go on disk plus gone.go absent; targets are
+              exactly [a.go].
+            - symlinks dropped, directory kept (CLM-001): a.go, a symlink to a
+              real file, a dangling symlink and a directory (vendored); targets
+              are exactly [a.go, vendored].
+            - nothing would remain (CLM-002): gone.go, a valid symlink and a
+              dangling symlink; targets are exactly those three, in order, and
+              projectRoot is never a target.
+            - testdata (CLM-003): (i) an existing path under a testdata
+              directory plus a regular file; the testdata path is still
+              dropped. (ii) Ordering: an existing pkg/testdata/x.go plus a
+              missing gone.go; targets are exactly [gone.go]. excludeTestdataPaths
+              runs first and drops the testdata path, and the all-unscannable
+              rule then passes the remainder unchanged. Running this filter
+              first would keep pkg/testdata/x.go, which excludeTestdataPaths
+              then drops, giving [], so this case pins the order.
+          In every subtest also assert that no dispatch advisory is returned
+          (the engine runs; nothing is skipped) and that scope.Files is
+          unchanged after dispatch (same paths, same order: only argv is
+          filtered).
+          Red: run the red command from notes at that baseline and record the
+          SHA, the failing subtests and the output. The red must be an
+          assertion failure. This task edits only the new test file and never
+          edits cmd/backstop/pack_gate.go or any other production file.
+        files:
+          - cmd/backstop/pack_gate_missing_paths_test.go
+        claims: [CLM-001, CLM-002, CLM-003]
+        depends_on: []
+
+      - id: TASK-002
+        type: implementation
+        title: "Add excludeUnscannablePaths (narrow-only) and apply it in the argv branch"
+        description: |
+          Precondition: the PLAN-ISSUE-234 commit, PLAN-ISSUE-234 TASK-007
+          included, is the base (see notes). Re-apply the saved pack_gate.go
+          hunks, then bring them in line with this task. Edit only
+          cmd/backstop/pack_gate.go:
+            - Add excludeUnscannablePaths(projectRoot string, files []string)
+              []string next to excludeTestdataPaths: a path is scannable when
+              os.Lstat of filepath.Join(projectRoot, filepath.FromSlash(p))
+              succeeds and its mode has no os.ModeSymlink (directories are
+              kept). Return the scannable paths in input order when at least
+              one exists; otherwise return the input list unchanged. Never
+              add a path. No other name for this helper remains.
+            - In runFindingsEngine's non-project-wide branch, apply it to
+              excludeTestdataPaths(scope.Files). No early return, no
+              advisory. The nil-scope branch is unchanged.
+            - Add one sentence to the ANTI-FALLBACK comment block naming the
+              filter and its narrow-only rule; projectRoot is never a target
+              here.
+            - In the producer-split comment (~:931-947), which says the
+              findings path owns "four scope contracts", change the count to
+              five and add the new filter to its list.
+          GateScope.Files, the scope handoff, the contract step and the
+          substantiveness step are untouched. Make TASK-001's test pass
+          without editing it.
+        files:
+          - cmd/backstop/pack_gate.go
+        claims: [CLM-001, CLM-002, CLM-003]
+        depends_on: [TASK-001]
+
+      - id: TASK-003
+        type: verification
+        title: "Audit existing cmd/backstop tests against the narrow-only filter (read-only)"
+        description: |
+          Read-only audit; no file is edited. Method: grep
+          cmd/backstop/*_test.go for `diffScope(`, `GateScope{`,
+          `ComputeGateScope(` and helper-built scopes (helpers that return a
+          *gate.GateScope), including
+          cmd/backstop/baseline_identity_dispatch_e2e_test.go (~:107-131,
+          ~:146-160, ~:184-200, whose relFile is never created on disk). For
+          each hit that reaches a file-args engine, check whether its list
+          mixes on-disk paths with missing paths or symlinks (narrowed) or
+          holds only unscannable paths (unchanged). Then run
+          `go test ./cmd/backstop -count=1`. If any existing test breaks, stop
+          and report it as a scope change for review (file, test, path); do
+          not fix it. Confirm
+          TestPackEngines_DiffScope_EmptyIntersectionScansNothing and
+          TestPackEngines_DiffScope_TestdataOnlyScansNothing pass unchanged.
+          Record the hit list and the result. The files below are the ones
+          the audit reads; none of them is edited (the validator requires a
+          non-empty file list).
+        files:
+          - cmd/backstop/baseline_identity_dispatch_e2e_test.go
+          - cmd/backstop/pack_gate_scope_test.go
+        claims: [CLM-002, CLM-003]
+        depends_on: [TASK-002]
+
+      - id: TASK-005
+        type: verification
+        title: "Run the cmd/backstop package green and the diff-scoped gate"
+        description: |
+          Run
+            go test ./cmd/backstop -run TestRunFindingsEngine_FileArgs_DropsMissingAndSymlinkPaths -count=1
+            go test ./cmd/backstop -count=1
+          and record both exit codes. Then run
+          `make build` and `./bin/backstop gate` with the binary just built, and
+          record its exit code and findings.
+        files:
+          - cmd/backstop/pack_gate.go
+          - cmd/backstop/pack_gate_missing_paths_test.go
+        claims: [CLM-001, CLM-002, CLM-003]
+        depends_on: [TASK-002, TASK-003]
+
+  - id: phase-2
+    name: "Phase 2: Document the filter and run the full gate"
+    tasks:
+      - id: TASK-004
+        type: documentation
+        title: "Add the CLAIM-039 sentence, EVIDENCE-063 and the matching inventory text"
+        description: |
+          In the commit after PLAN-ISSUE-234, coordinated with PLAN-ISSUE-234
+          TASK-013 (tell that plan's owner before editing):
+            - docs/pack/guide.md: ADD inside the CLAIM-039 region the sentence
+              quoted in notes ("While at least one real file remains in the
+              scope, ..."). No new region and no prose outside a region.
+            - docs/_data/evidence-inventory.yml, CLAIM-039 only: add
+              EVIDENCE-063 (kind test, locator
+              cmd/backstop/pack_gate_missing_paths_test.go, relevance: pins
+              that file-args argv drops missing paths and symlinks while a real
+              file remains, keeps directories (a directory in scope stays a
+              target), and leaves an all-unscannable list unchanged); update
+              statement_markdown so it stays byte-equal to the region (the
+              verifier checks this, ~:559) and statement to the same text
+              (convention only, not verified); add the matching
+              clause to mechanism_summary; replace guarantee_boundary with
+              exactly: "The scope handoff applies only to engines that declare
+              scope_handoff: file; the file-args filter applies to every
+              file-args engine. The --all file list itself is unchanged, so a
+              file-args engine handed a very large --all list as argv is not
+              covered."; and append to known_limitations these two sentences:
+              "When every scoped path is missing or a symlink the list is
+              passed unchanged, so semgrep still reports nothing for that
+              scope." and "A symlink in a scope that also holds a real file is
+              no longer scanned through the link."
+          Setting the guarantee_boundary change aside for the red baseline
+          (notes, "Commit order and red baseline") restores PLAN-ISSUE-234's
+          own boundary text, written per its TASK-013, so the PLAN-ISSUE-234
+          commit carries that text and this task replaces it.
+          Change nothing else in either file: in the guide only the one added
+          sentence; in the inventory only CLAIM-039's statement,
+          statement_markdown, mechanism_summary, guarantee_boundary,
+          known_limitations and EVIDENCE-063. Plain language, no internal
+          paths in the guide.
+        files:
+          - docs/pack/guide.md
+          - docs/_data/evidence-inventory.yml
+        claims: [CLM-001, CLM-002]
+        depends_on: [TASK-005]
+
+      - id: TASK-006
+        type: verification
+        title: "Run the full gate, the docs verifiers and validate the plan"
+        description: |
+          With a backstop binary built from this branch (`make build`), run
+          `go test ./cmd/backstop -count=1`, the docs verifiers from notes
+          (scripts/verify-public-product-model.sh and each
+          scripts/tests/public-product-model/verify-*.sh, recording each exit
+          code), `./bin/backstop gate --all`,
+          `./bin/backstop artifact validate --plan PLAN-ISSUE-235` and
+          `./bin/backstop artifact validate --issue ISSUE-235`. Record exit codes,
+          findings, the red-baseline SHA and this plan's share of the diff,
+          which must hold only the allowlisted files. Report any failure as a
+          blocker; never waive one. Hand the logs and diff to an independent
+          reviewer and repeat review until it comes back CLEAN. Leave plan and
+          issue statuses unchanged.
+        files:
+          - cmd/backstop/pack_gate.go
+          - cmd/backstop/pack_gate_missing_paths_test.go
+          - docs/pack/guide.md
+          - docs/_data/evidence-inventory.yml
+          - plans/PLAN-ISSUE-235-file-args-argv-missing-and-symlink-paths.plan.yml
+        claims: [CLM-001, CLM-002, CLM-003]
+        depends_on: [TASK-002, TASK-003, TASK-004, TASK-005]
