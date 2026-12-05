@@ -1,0 +1,371 @@
+---
+plan_id: PLAN-ISSUE-238
+spec_id: ISSUE-238
+created: "2026-12-05"
+status: draft
+target_repo: backstop-core
+target_module: github.com/backstop-ai/backstop-core
+coverage_threshold: 90
+test_command: "./bin/backstop gate --all"
+notes: |
+  ISSUE-238: this is a public repository. Tracked files name a downstream
+  project and its private org coordinate. On the working branch the only
+  offender is pkg/recipe/testdata/captured/CAPTURE-SOURCE-create.md line 10.
+  On three unmerged remote branches the offenders are ISSUE-237 (five lines)
+  or ISSUE-205 (one line), plus that same CAPTURE-SOURCE-create.md line. No
+  test stops the reference from coming back.
+
+  Hygiene rule for this plan and everything it produces (REQ-004, binding):
+  no tracked file, commit message, branch name or PR description written
+  under this plan may carry the forbidden tokens. Pattern family (a) is the
+  downstream project name, built from "third" + an optional [ _.-] separator
+  + "shift", case-insensitive, including its -poc-suffixed slug. Pattern
+  family (b) is the private org coordinate, built from "bc" + "labs" + "-ai",
+  case-insensitive. Describe them only by this fragment construction. The
+  legacy unmerged POC base branch, whose name embeds the forbidden -poc
+  prefix, appears in tracked files only as that neutral description plus
+  its tip SHA (f689867 before cleanup, the new commit SHA after). Its
+  literal name goes only into the out-of-repo session summary and the
+  coordinator response. bclabs-portal, bclabs-brief-builder and
+  ~/src/projects/bclabs-portal are legitimate public fixture names and stay
+  as they are.
+
+  Existence-in-world (2026-12-05): a grep of plans/, specs/, issues/ and
+  bundles/ (committed and working tree) for ISSUE-238,
+  downstream_privacy and scanTreeForDownstreamProjectRefs finds only
+  ISSUE-238 and this scaffold. No other plan owns this surface.
+  PR #46 (the ISSUE-090 tag-lag annotation branch) is cleaned separately
+  and is out of scope. Stale merged or closed branches that only carry the
+  pre-fix CAPTURE-SOURCE-create.md line are not pushed to.
+
+  Audit confirmed at planning time (count of matching lines per file,
+  families (a) and (b), whole tree outside .backstop/):
+    working branch HEAD:                  CAPTURE-SOURCE-create.md 1
+    issue-incremental-gates (736ac05):    ISSUE-237 5, CAPTURE-SOURCE-create.md 1
+    issue-190-restore-canonical-homepage
+      (f689867):                          ISSUE-205 1, CAPTURE-SOURCE-create.md 1
+    legacy POC base branch (f689867):     ISSUE-205 1, CAPTURE-SOURCE-create.md 1
+  Any other offender found while implementing is a scope change: stop and
+  report it.
+
+  Scanner design (binding; downstream_privacy_test.go, package
+  backstopcore_test, repo root):
+    - func scanTreeForDownstreamProjectRefs(root string) ([]string, error)
+      walks root with filepath.WalkDir. It returns the slash-separated
+      root-relative paths of regular files whose bytes match either pattern
+      family, sorted. Walk, Rel and read errors are wrapped with %w and the
+      path.
+    - Skips are root-anchored: an entry is skipped only when its path
+      RELATIVE TO ROOT is exactly one of .git, .backstop, bin, dist,
+      node_modules, cover.out, gate-report.json or ast-grep.zip. A nested
+      entry that shares a basename (for example
+      cmd/backstop/testdata/go-toolchain/.backstop/) is walked. Use the same
+      approach as module_path_test.go: filepath.Rel, then ToSlash, then a
+      map lookup. Never match on d.Name().
+    - The patterns are built inside a function from neutral string fragments,
+      for example regexp.MustCompile("(?i)" + "third" + "[ _.-]?" + "shift")
+      and the same for "bc" + "labs" + "-ai". There is no package-level
+      mutable state: no package var holding a compiled regexp, and no
+      init(). The test file carries no forbidden literal, so it needs no
+      self-skip, and it must not have one: the live walk scans the file too.
+    - The scanner itself skips nothing for being untracked. A gitignored file
+      in the working tree outside the root-anchored skips is scanned. Never
+      create a git worktree or archive extraction INSIDE the repository root;
+      put them under a temporary directory outside it.
+
+  Mandated tests (all in downstream_privacy_test.go):
+    TestPublicRepo_NoDownstreamProjectReferences (CLM-001, CLM-003, CLM-004):
+      runs the scanner on repoRoot (".", which the root package already
+      declares; reuse it and add no duplicate const). It fails listing every
+      offender.
+    TestPublicRepo_CaptureSourceCreateCleanAndFixturesIntact (CLM-001,
+      CLM-003): CAPTURE-SOURCE-create.md contains "bclabs-portal",
+      "~/src/projects/bclabs-portal" and "a downstream project", and matches
+      neither pattern family. It also checks the sha256 of
+      pkg/recipe/testdata/captured/create/payload.expected.json is
+      978e7bc19e83d15b707743e299bec3356b964ba5990d2110d7d665b60f2d551a and
+      the sha256 of pkg/recipe/testdata/captured/merge/unsupported-target.md
+      is 95cc8b748cc0310f2715c0b5b03412aded4c259049889e004078d5dcd99aff57.
+    TestPublicRepo_DownstreamPrivacyScannerCatchesVariants (CLM-002,
+      CLM-003): it builds t.TempDir() trees. Each forbidden sample string is
+      assembled from fragments at runtime, never written as a literal.
+      Caught: the canonical mixed-case form, the all-lowercase form, and the
+      hyphen, space and dot separated forms. Also caught: the -poc-suffixed
+      slug, the bare private org coordinate, the org-qualified repo path, a
+      pre-fix ISSUE-237-shaped file and a pre-fix ISSUE-205-shaped file.
+      Not caught: the cleaned shapes of those two files, bclabs-portal,
+      bclabs-brief-builder, "a downstream project", "third-party" and
+      "bitshift". Root anchoring: an offender under a root-level .backstop/
+      (and under each other skip name) is NOT reported, and the same
+      offender under a nested <dir>/.backstop/ IS reported. Each case asserts
+      the exact returned path set, not only whether it is empty.
+
+  Red baseline (TASK-001, before TASK-002; recorded in phase evidence, not
+  in tracked files): go test . -run 'TestPublicRepo_' -count=1 at the
+  working branch HEAD with CAPTURE-SOURCE-create.md unedited. Expected red,
+  as an assertion failure and never a compile failure:
+    - TestPublicRepo_NoDownstreamProjectReferences fails with exactly one
+      offender, pkg/recipe/testdata/captured/CAPTURE-SOURCE-create.md;
+    - TestPublicRepo_CaptureSourceCreateCleanAndFixturesIntact fails because
+      "a downstream project" is absent and the file matches family (b);
+      both digest checks already pass;
+    - TestPublicRepo_DownstreamPrivacyScannerCatchesVariants passes.
+  Raw `go test` appears here only as the documented red-phase command. Every
+  verification task uses backstop commands.
+
+  CAPTURE-SOURCE-create.md fix (TASK-002 on the working branch; also part of
+  the cleanup commit on each unmerged branch): line 10 begins with the
+  backticked org-qualified repo path (the private org coordinate, then
+  "/bclabs-portal"), followed by ")". Replace that backticked path, and only
+  that path, with the phrase "a downstream project", so line 10 begins
+  "a downstream project) — the go-live capture ...". Line 9's
+  **bclabs-portal** and `~/src/projects/bclabs-portal`, the fixture table
+  and its two sha256 values stay byte-for-byte. Nothing under
+  pkg/recipe/testdata/captured/create/ or merge/ is touched.
+
+  Unmerged-branch cleanup (TASK-004; binding):
+    - Each branch gets one new commit whose parent is its current remote
+      tip, pushed as a fast-forward: plain `git push origin <sha>:<branch>`.
+      Never use --force, --force-with-lease, rebase, amend, reset of a
+      remote ref, branch deletion or branch rename. The legacy POC base
+      branch is not renamed or deleted; that needs founder approval and is
+      out of scope.
+    - Work in throwaway worktrees under a temporary directory OUTSIDE the
+      repository root (git worktree add --detach <tmp>/<n> <tip>), and
+      remove each worktree when done. The working branch's checkout is never
+      switched.
+    - downstream_privacy_test.go is NOT copied onto those branches.
+    - Commit messages are neutral, for example "chore(ISSUE-238): remove
+      downstream project references", and carry no forbidden token.
+    - The two f689867-derived branches get two separate commits, one pushed
+      to each branch. They may have identical trees, but each is its own
+      commit on its own branch.
+    - Pushing needs the founder's push authorization in force for this
+      series. This plan does not grant it. Without that authorization,
+      stop after creating the local commits and report them.
+
+  Evidence (out of repo: phase evidence, session summary and coordinator
+  response): the red-baseline output, the working-branch commit SHA, the
+  three cleanup commit SHAs, and each branch's before and after tip. The
+  legacy branch's literal name appears only here.
+
+  File allowlist:
+    working branch: downstream_privacy_test.go (new, TASK-001) and
+      pkg/recipe/testdata/captured/CAPTURE-SOURCE-create.md (line 10 only,
+      TASK-002).
+    unmerged branches (TASK-004 only): that branch's ISSUE-237 or ISSUE-205
+      file (listed lines only) and CAPTURE-SOURCE-create.md (line 10 only).
+    This plan file is touched only by validation. Any other file that needs
+    a change is a scope change: stop and report it.
+
+phases:
+  - id: phase-1
+    name: "Phase 1: Main-Branch Regression Guard and Capture-Note Fix"
+    tasks:
+      - id: TASK-001
+        type: test
+        title: "Write downstream_privacy_test.go with the scanner and three mandated tests, and record the red"
+        description: |
+          Create downstream_privacy_test.go at the repo root in package
+          backstopcore_test, following the scanner design in notes:
+          scanTreeForDownstreamProjectRefs(root string) ([]string, error).
+          It uses root-anchored relative-path skips for exactly .git,
+          .backstop, bin, dist, node_modules, cover.out, gate-report.json and
+          ast-grep.zip. It never matches on basename, so the nested
+          cmd/backstop/testdata/go-toolchain/.backstop/ tree is walked. The
+          two pattern families are built from neutral fragments inside a
+          function: (a) "third" + "[ _.-]?" + "shift" and (b) "bc" + "labs"
+          + "-ai", both case-insensitive. There is no package-level mutable
+          state, errors are wrapped with %w, and the file contains no
+          forbidden literal and no self-skip. Reuse the package's existing
+          repoRoot const.
+          Write the three mandated tests exactly as specified in notes:
+            1) TestPublicRepo_NoDownstreamProjectReferences
+            2) TestPublicRepo_CaptureSourceCreateCleanAndFixturesIntact
+               (bclabs-portal, ~/src/projects/bclabs-portal,
+               "a downstream project", sha256 978e7bc1... for
+               create/payload.expected.json and 95cc8b74... for
+               merge/unsupported-target.md)
+            3) TestPublicRepo_DownstreamPrivacyScannerCatchesVariants. It
+               uses temp trees with mixed-case, lowercase, hyphen, space and
+               dot variants, the -poc slug, the bare private org coordinate,
+               and pre-fix and cleaned ISSUE-237 and ISSUE-205 shapes. It
+               checks the five non-matches: bclabs-portal,
+               bclabs-brief-builder, "a downstream project", "third-party"
+               and "bitshift". It also covers root-anchored and nested skip
+               cases.
+          Red: run the red command from notes with CAPTURE-SOURCE-create.md
+          unedited. Record that test 1 fails with exactly one offender,
+          CAPTURE-SOURCE-create.md. Record that test 2 fails on the missing
+          "a downstream project" and the family (b) match while both digest
+          checks pass. Record that test 3 passes. A compile failure is not a
+          valid red. This task edits only the new test file.
+        files:
+          - downstream_privacy_test.go
+        claims: [CLM-001, CLM-002, CLM-003, CLM-004]
+        test_names:
+          - TestPublicRepo_NoDownstreamProjectReferences
+          - TestPublicRepo_CaptureSourceCreateCleanAndFixturesIntact
+          - TestPublicRepo_DownstreamPrivacyScannerCatchesVariants
+        depends_on: []
+
+      - id: TASK-002
+        type: implementation
+        title: "Replace the private org coordinate on CAPTURE-SOURCE-create.md line 10 with \"a downstream project\""
+        description: |
+          Edit only line 10 of
+          pkg/recipe/testdata/captured/CAPTURE-SOURCE-create.md, as described
+          in notes ("CAPTURE-SOURCE-create.md fix"). Replace the backticked
+          org-qualified repo path with the phrase "a downstream project".
+          Preserve **bclabs-portal**, `~/src/projects/bclabs-portal`, the
+          fixture table and both sha256 values. Leave every file under
+          pkg/recipe/testdata/captured/create/ and merge/ untouched. Make
+          TASK-001's three tests pass without editing them. Then run
+          `./bin/backstop gate --base origin/main`, using a binary from
+          `make build` on this branch.
+        files:
+          - pkg/recipe/testdata/captured/CAPTURE-SOURCE-create.md
+        claims: [CLM-001, CLM-004]
+        depends_on: [TASK-001]
+
+      - id: TASK-003
+        type: verification
+        title: "Diff-scoped gate on the working branch, then commit the main-branch work"
+        description: |
+          With a backstop binary from `make build` on this branch, run
+          `./bin/backstop gate --base origin/main --json`. Also run
+          `./bin/backstop gate --file downstream_privacy_test.go --json` and
+          `./bin/backstop gate --file pkg/recipe/testdata/captured/CAPTURE-SOURCE-create.md --json`.
+          Record each exit code and its findings. Confirm the following:
+            - all three TestPublicRepo_ tests pass in the gate's test step;
+            - go-standards, go-contracts (the scanTreeForDownstreamProjectRefs
+              contract) and backstop-self (including no-baked-language-token)
+              report no new finding on the diff;
+            - git diff origin/main holds only the two working-branch files on
+              the allowlist, plus ISSUE-238 and this plan.
+          Report any failure as a blocker and never waive it. Then commit the
+          working-branch work on cursor/remove-downstream-project-references-285b
+          with a neutral message, under the founder's commit authorization.
+          Record the SHA. This happens before Phase 2 touches any other
+          branch.
+        files:
+          - downstream_privacy_test.go
+          - pkg/recipe/testdata/captured/CAPTURE-SOURCE-create.md
+        claims: [CLM-001, CLM-003, CLM-004]
+        depends_on: [TASK-002]
+
+  - id: phase-2
+    name: "Phase 2: Unmerged Branch Cleanups (New Fast-Forward Commits Only)"
+    tasks:
+      - id: TASK-004
+        type: implementation
+        title: "Add one fast-forward cleanup commit to each of the three affected unmerged branches"
+        description: |
+          This task does NOT commit to cursor/remove-downstream-project-references-285b.
+          It adds one new commit on each of three remote branches, following
+          "Unmerged-branch cleanup" in notes. Use throwaway worktrees outside
+          the repository root. Never force-push, rewrite history, delete a
+          branch or rename one.
+            (1) issue-incremental-gates (parent 736ac05): in
+                issues/ISSUE-237-incremental-gates-reuse-checks-by-read-inputs.issue.md
+                rewrite lines 25, 78, 80, 83 and 84. Replace each mention of
+                the downstream project with "a downstream project" (or
+                "Downstream project" at the start of the heading on line 78).
+                Replace the parenthesised org-qualified cloud-gate repository
+                coordinate on line 83 with neutral cloud-gate wording, for
+                example "Its cloud gate machines would need ...". Keep the
+                meaning of each sentence. Also apply the line 10 fix to
+                CAPTURE-SOURCE-create.md.
+            (2) issue-190-restore-canonical-homepage (parent f689867): in
+                issues/ISSUE-205-gate-all-scans-gitignored-artifacts.issue.md
+                line 58, replace the backticked org-qualified design-system
+                pack coordinate with "a downstream design-system pack".
+                Preserve `typography-restraint`, `palette-adherence` and any
+                bclabs-brief-builder mention. Also apply the line 10 fix to
+                CAPTURE-SOURCE-create.md.
+            (3) The legacy unmerged POC base branch whose name embeds the
+                forbidden -poc prefix (parent f689867): a SEPARATE new commit
+                with the same ISSUE-205 line 58 and CAPTURE-SOURCE-create.md
+                line 10 cleanup, pushed to that branch. Do not rename or
+                delete the branch.
+          Before each commit, scan the worktree with families (a) and (b)
+          and confirm zero matches. Check that git diff <parent> touches only
+          the listed lines. Use neutral commit messages. Push each branch as
+          a fast-forward under the founder's push authorization. Without
+          that authorization, stop after the local commits and report them.
+          Record each new SHA in out-of-repo evidence only.
+        files:
+          - issues/ISSUE-237-incremental-gates-reuse-checks-by-read-inputs.issue.md
+          - issues/ISSUE-205-gate-all-scans-gitignored-artifacts.issue.md
+          - pkg/recipe/testdata/captured/CAPTURE-SOURCE-create.md
+        claims: [CLM-002]
+        depends_on: [TASK-001, TASK-003]
+
+      - id: TASK-005
+        type: verification
+        title: "Verify each cleaned branch tip: zero matches, artifact validation, fast-forward ancestry"
+        description: |
+          ISSUE-238 requires this check to run per branch, outside
+          `gate --all`, because `gate --all` inspects only the checked-out
+          working-branch tree. For each of the three cleaned tips, extract
+          the tree into a temporary directory outside the repository root.
+          Use `git worktree add --detach` or `git archive <sha> | tar -x`.
+          Then run these checks:
+            - run scanTreeForDownstreamProjectRefs against the extracted root,
+              or an equivalent out-of-tree regex grep built from the same
+              neutral fragments; expect 0 matches across the whole tree, not
+              only the three files;
+            - run `./bin/backstop artifact validate --issue ISSUE-237 --json`
+              on the issue-incremental-gates tip, and
+              `./bin/backstop artifact validate --issue ISSUE-205 --json` on
+              both f689867-derived tips. Use the binary built from the working
+              branch, invoked with the extracted tree as working directory.
+              Expect no new violation compared with the same command at the
+              parent tip;
+            - run `git merge-base --is-ancestor <old tip> <new tip>` and confirm
+              `git rev-parse origin/<branch>` equals the new SHA. This
+              confirms a fast-forward with no history rewrite; old tips are
+              736ac05 and f689867;
+            - run git log -1 --format=%B on each new commit and check the
+              message against families (a) and (b): zero matches.
+          Record the three commit SHAs and each command's result in phase
+          evidence. Report the legacy branch's literal name out-of-repo
+          only. Remove the temporary worktrees.
+        files:
+          - issues/ISSUE-237-incremental-gates-reuse-checks-by-read-inputs.issue.md
+          - issues/ISSUE-205-gate-all-scans-gitignored-artifacts.issue.md
+          - pkg/recipe/testdata/captured/CAPTURE-SOURCE-create.md
+        claims: [CLM-002]
+        depends_on: [TASK-004]
+
+  - id: phase-3
+    name: "Phase 3: Final Comprehensive Verification"
+    tasks:
+      - id: TASK-006
+        type: verification
+        title: "Full gate, artifact validation and corpus hygiene on the final working branch"
+        description: |
+          On cursor/remove-downstream-project-references-285b, with a binary
+          from `make build`, run these commands and record each exit code
+          and its findings:
+            - `./bin/backstop artifact validate --all --json`
+            - `./bin/backstop artifact validate --issue ISSUE-238 --json`
+            - `./bin/backstop artifact validate --plan PLAN-ISSUE-238 --json`
+            - `./bin/backstop gate --base origin/main --json`
+            - `./bin/backstop gate --all --json` (authoritative acceptance)
+          Confirm all three TestPublicRepo_ tests are green inside
+          `gate --all`. That makes TestPublicRepo_NoDownstreamProjectReferences
+          the REQ-004 check on ISSUE-238, this plan, downstream_privacy_test.go
+          and CAPTURE-SOURCE-create.md. Confirm there is no new violation
+          compared with origin/main, and that the working-branch diff holds
+          only the allowlisted files. Also check the working branch's commit
+          messages since origin/main against families (a) and (b): zero
+          matches. Report any failure as a blocker and never waive it. Leave
+          plan and issue statuses unchanged.
+        files:
+          - downstream_privacy_test.go
+          - pkg/recipe/testdata/captured/CAPTURE-SOURCE-create.md
+          - issues/ISSUE-238-remove-downstream-project-references.issue.md
+          - plans/PLAN-ISSUE-238-remove-downstream-project-references.plan.yml
+        claims: [CLM-001, CLM-002, CLM-003, CLM-004]
+        depends_on: [TASK-002, TASK-003, TASK-004, TASK-005]
