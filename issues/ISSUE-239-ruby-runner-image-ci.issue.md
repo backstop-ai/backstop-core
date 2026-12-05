@@ -53,7 +53,13 @@ requirements:
       runs-on to a named image, or changing ruby-version, is acceptable when the
       chosen combination is the one the jobs actually run and the post-fix run
       shows the setup step succeeding. A unit test cannot fetch the tarball.
-      Acceptance of this success condition is that Actions run, not a Go test.
+      Evidence depends on the trigger of each workflow. site-verification.yml
+      triggers only on pull_request, so its setup-ruby step is accepted from a
+      green run on the fixing pull request. pages.yml triggers on push to main
+      and workflow_dispatch, so its setup-ruby step is accepted from the fixing
+      push to main. ci.yml triggers on push and pull_request, and its
+      website-capabilities setup-ruby step is accepted from the fixing push to
+      main. A Go test cannot fetch the tarball.
   - id: REQ-002
     text: >
       Those same three jobs — each file's job whose steps include ruby/setup-ruby,
@@ -74,8 +80,9 @@ requirements:
       depend on the build job (deploy needs build; verify-deployment needs build
       and deploy), so they are skipped only while "Build and verify public site"
       fails. The CI job "Backstop Gate" must stay green, and the fix must not
-      edit that job. This is observed from the Actions run summary. The Go tests
-      do not execute Actions and do not assert job results.
+      edit that job. This is observed from the Actions run summary of the fixing
+      push to main. The Go tests do not execute Actions and do not assert job
+      results.
 
 claims:
   - id: CLM-001
@@ -83,7 +90,9 @@ claims:
     text: >
       REQ-001's success condition (the setup-ruby step fetches a tarball and does
       not report "Unavailable version" or HTTP 404) is not Go-testable. Acceptance
-      is the first post-fix Actions run of the three jobs. The tests below are
+      is a green setup-ruby step in each job on the trigger that runs it: the
+      fixing pull request for site-verification.yml, and the fixing push to main
+      for pages.yml and ci.yml. The tests below are
       only the in-repo half of REQ-001: they fail if the three setup-ruby jobs
       stop declaring one shared ruby-version, one shared runs-on, or one shared
       uses: reference. All three files agreeing on a combination the action
@@ -227,10 +236,14 @@ go test -run TestWorkflows_RubySetup .
 ```
 
 Those tests passing does not accept REQ-001 or REQ-003. Acceptance of those is
-the Actions summary of the fixing push to main: the three setup-ruby steps
-green, "Deploy verified public site" and "Verify authoritative deployment
-identity" completed rather than skipped, and "Backstop Gate" still green
-without an edit to that job.
+split by trigger, because `site-verification.yml` runs only on pull requests:
+
+- On the fixing pull request: the "Build and verify public site" setup-ruby step
+  in `site-verification.yml` is green.
+- On the fixing push to main: the setup-ruby steps in `pages.yml` and the
+  `website-capabilities` job in `ci.yml` are green, "Deploy verified public site"
+  and "Verify authoritative deployment identity" complete rather than skip, and
+  "Backstop Gate" stays green without an edit to that job.
 
 ## References
 
