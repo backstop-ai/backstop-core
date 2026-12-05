@@ -337,7 +337,7 @@ jobs:
   website-capabilities:
     name: website-capabilities
     needs: gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
@@ -351,7 +351,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b
         with:
           ruby-version: "3.3.4"
           bundler-cache: true

@@ -19,6 +19,8 @@ const (
 	releaseWorkflowFile      = ".github/workflows/release.yml"
 	tagIntegrityWorkflowFile = ".github/workflows/tag-integrity.yml"
 	ciWorkflowFile           = ".github/workflows/ci.yml"
+	pagesWorkflowFile        = ".github/workflows/pages.yml"
+	siteVerificationFile     = ".github/workflows/site-verification.yml"
 	// probeWorkflowFile is the temporary Landlock/bubblewrap probe from
 	// PLAN-ISSUE-020 TASK-001. Its VALUES are durable in
 	// pkg/packval/testdata/ubuntu-runner-probe.txt; the workflow that produced
@@ -117,6 +119,7 @@ type workflowStep struct {
 type workflowJob struct {
 	Name        string              `yaml:"name"`
 	Needs       workflowStringList  `yaml:"needs"`
+	RunsOn      workflowStringList  `yaml:"runs-on"`
 	Permissions workflowPermissions `yaml:"permissions"`
 	// Env is decoded so a JOB-level binding can be asserted ABSENT. A token
 	// bound here reaches every step in the job, including the ones that pipe
@@ -1635,5 +1638,138 @@ func TestCIWorkflow_TheOnlyBaselinePullFollowsEveryGateInvocation(t *testing.T) 
 		t.Errorf("%s: the only `%s` is step %d, at or before the LAST gate invocation (step %d). It must follow "+
 			"EVERY gate invocation, or it creates the file the confirmation checks for",
 			ciWorkflowFile, baselinePullInvocation, pulls[0], lastGate)
+	}
+}
+
+// rubySetupActionPrefix identifies the step that installs Ruby. The three
+// workflows that build the public site each have exactly one job carrying it,
+// and those jobs must agree on runner image, Ruby version and action reference:
+// a prebuilt Ruby tarball exists per (image, version) pair, so drift in any one
+// job breaks only that job's setup.
+const rubySetupActionPrefix = "ruby/setup-ruby@"
+
+// rubySetupRunnerImage is the image the setup-ruby jobs are pinned to.
+// `ubuntu-latest` moved to an image with no prebuilt Ruby 3.3.4 tarball.
+const rubySetupRunnerImage = "ubuntu-24.04"
+
+var rubySetupWorkflowFiles = []string{siteVerificationFile, pagesWorkflowFile, ciWorkflowFile}
+
+type rubySetupJob struct {
+	file  string
+	jobID string
+	job   workflowJob
+	step  workflowStep
+}
+
+func isRubySetupStep(step workflowStep) bool {
+	return strings.HasPrefix(step.Uses, rubySetupActionPrefix)
+}
+
+// rubySetupJobs selects, per workflow, the one job whose steps include
+// setup-ruby. It never reads the first runs-on in a file: ci.yml and pages.yml
+// both declare other jobs on other runners.
+func rubySetupJobs(t *testing.T) []rubySetupJob {
+	t.Helper()
+
+	selected := make([]rubySetupJob, 0, len(rubySetupWorkflowFiles))
+	for _, path := range rubySetupWorkflowFiles {
+		workflow := loadWorkflow(t, path)
+		jobID, job := findJob(t, workflow, fmt.Sprintf("in %s have a `uses: %s...` step", path, rubySetupActionPrefix),
+			func(candidate workflowJob) bool { return anyStep(candidate, isRubySetupStep) })
+
+		setupSteps := []workflowStep{}
+		for _, step := range job.Steps {
+			if isRubySetupStep(step) {
+				setupSteps = append(setupSteps, step)
+			}
+		}
+		if len(setupSteps) != 1 {
+			t.Fatalf("%s: job %q has %d `uses: %s...` steps, want exactly 1", path, jobID, len(setupSteps), rubySetupActionPrefix)
+		}
+		selected = append(selected, rubySetupJob{file: path, jobID: jobID, job: job, step: setupSteps[0]})
+	}
+	return selected
+}
+
+// describeRubySetupValues renders the value seen in every file, so a failure
+// shows the whole disagreement rather than one side of it.
+func describeRubySetupValues(jobs []rubySetupJob, value func(rubySetupJob) string) string {
+	parts := make([]string, 0, len(jobs))
+	for _, job := range jobs {
+		parts = append(parts, fmt.Sprintf("%s job %q: %s", job.file, job.jobID, value(job)))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func TestWorkflows_RubySetupVersionConsistentAcrossWorkflows(t *testing.T) {
+	jobs := rubySetupJobs(t)
+	seen := func(job rubySetupJob) string {
+		raw, ok := job.step.With["ruby-version"]
+		if !ok {
+			return "<absent>"
+		}
+		return fmt.Sprintf("%#v", raw)
+	}
+
+	versions := make([]string, 0, len(jobs))
+	for _, job := range jobs {
+		raw, ok := job.step.With["ruby-version"]
+		if !ok {
+			t.Fatalf("%s: job %q: the setup-ruby step has no with.ruby-version (seen: %s)",
+				job.file, job.jobID, describeRubySetupValues(jobs, seen))
+		}
+		version, isString := raw.(string)
+		if !isString {
+			t.Fatalf("%s: job %q: with.ruby-version decodes as %T (%v), want a quoted string — an unquoted 3.10 "+
+				"is the float 3.1 (seen: %s)", job.file, job.jobID, raw, raw, describeRubySetupValues(jobs, seen))
+		}
+		if strings.TrimSpace(version) == "" {
+			t.Fatalf("%s: job %q: with.ruby-version is empty (seen: %s)",
+				job.file, job.jobID, describeRubySetupValues(jobs, seen))
+		}
+		versions = append(versions, version)
+	}
+	for i, version := range versions {
+		if version != versions[0] {
+			t.Errorf("%s: job %q declares ruby-version %q, but %s job %q declares %q (seen: %s)",
+				jobs[i].file, jobs[i].jobID, version, jobs[0].file, jobs[0].jobID, versions[0],
+				describeRubySetupValues(jobs, seen))
+		}
+	}
+}
+
+func TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows(t *testing.T) {
+	jobs := rubySetupJobs(t)
+	seen := func(job rubySetupJob) string { return fmt.Sprintf("runs-on %q", []string(job.job.RunsOn)) }
+
+	for _, job := range jobs {
+		if len(job.job.RunsOn) != 1 {
+			t.Fatalf("%s: job %q: runs-on has %d values, want a single runner image (seen: %s)",
+				job.file, job.jobID, len(job.job.RunsOn), describeRubySetupValues(jobs, seen))
+		}
+	}
+	for _, job := range jobs {
+		if job.job.RunsOn[0] != jobs[0].job.RunsOn[0] {
+			t.Errorf("%s: job %q runs on %q, but %s job %q runs on %q (seen: %s)",
+				job.file, job.jobID, job.job.RunsOn[0], jobs[0].file, jobs[0].jobID, jobs[0].job.RunsOn[0],
+				describeRubySetupValues(jobs, seen))
+		}
+		if job.job.RunsOn[0] != rubySetupRunnerImage {
+			t.Errorf("%s: job %q runs on %q, want %q (seen: %s)",
+				job.file, job.jobID, job.job.RunsOn[0], rubySetupRunnerImage, describeRubySetupValues(jobs, seen))
+		}
+	}
+}
+
+func TestWorkflows_RubySetupActionRefConsistentAcrossWorkflows(t *testing.T) {
+	jobs := rubySetupJobs(t)
+	seen := func(job rubySetupJob) string { return fmt.Sprintf("uses %q", job.step.Uses) }
+
+	for _, job := range jobs {
+		if job.step.Uses != jobs[0].step.Uses {
+			t.Errorf("%s: job %q uses %q, but %s job %q uses %q (seen: %s)",
+				job.file, job.jobID, job.step.Uses, jobs[0].file, jobs[0].jobID, jobs[0].step.Uses,
+				describeRubySetupValues(jobs, seen))
+		}
 	}
 }
