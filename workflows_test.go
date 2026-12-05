@@ -1673,7 +1673,7 @@ func rubySetupJobs(t *testing.T) []rubySetupJob {
 	selected := make([]rubySetupJob, 0, len(files))
 	for _, path := range files {
 		workflow := loadWorkflow(t, path)
-		jobID, job := findJob(t, workflow, fmt.Sprintf("in %s have a `uses: %s...` step", path, rubySetupActionPrefix),
+		jobID, job := findJob(t, workflow, fmt.Sprintf("have a `uses: %s...` step in %s", rubySetupActionPrefix, path),
 			func(candidate workflowJob) bool { return anyStep(candidate, isRubySetupStep) })
 
 		setupSteps := []workflowStep{}
