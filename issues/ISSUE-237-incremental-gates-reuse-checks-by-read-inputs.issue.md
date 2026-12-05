@@ -22,7 +22,7 @@ complexity:
 `backstop gate` runs every pack engine and every step on every invocation. Scope selection (`--diff`, `--base`,
 `--file`) narrows which files an engine is pointed at, but an engine that is project-wide or exempt from the scope
 filter (a type check, a test run, an architecture check) runs in full each time, even when nothing it read has
-changed. A consumer that gates every push pays the full cost every time. ThirdShift's cloud gate takes about 20
+changed. A consumer that gates every push pays the full cost every time. A downstream project's cloud gate takes about 20
 minutes per push, and most of that is checks whose inputs are identical to the last gated commit.
 
 Nothing in the gate result says what a check read, so no caller can tell, from the outside, whether an earlier
@@ -75,13 +75,13 @@ language and any pack, with no baked language or tool knowledge in core.
 - **Where verdicts live.** A cache in core that a gate consults, or a store held by the caller that core only checks
   keys against. Which fits the thin-executor rule and the `gate/v1` contract better.
 
-## ThirdShift consumer side (a note, not a plan)
+## Downstream project consumer side (a note, not a plan)
 
-ThirdShift keeps only the decision to reuse a result: it requests a reuse-enabled gate, decides when reuse is allowed
+A downstream project keeps only the decision to reuse a result: it requests a reuse-enabled gate, decides when reuse is allowed
 (never for a closing or release gate, never for held-out or referee checks) and records in its own evidence that a
 result was reused and from which run. It does not decide what a check read, and holds no language knowledge to guess
-it. Its cloud gate machines (`bclabs-ai/thirdshift-poc`) would need somewhere to keep or fetch the cache between
-runs, which is for ThirdShift's own plan once core's contract exists.
+it. Its cloud gate machines would need somewhere to keep or fetch the cache between
+runs, which is for the downstream project's own plan once core's contract exists.
 
 ## Size
 
