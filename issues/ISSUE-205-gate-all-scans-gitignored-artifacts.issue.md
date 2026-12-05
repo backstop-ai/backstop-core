@@ -55,7 +55,7 @@ bare `backstop gate` (diff mode) is `.gitignore`-aware via git plumbing;
   `test-results/.playwright-artifacts-2/traces/resources/<sha>.css` — a
   browser-captured stylesheet snapshot, not authored code.
 - The next `backstop gate --all` reported **102 violations**, the large majority
-  from `bclabs-ai/bclabs-design-system`'s `typography-restraint` and
+  from a downstream design-system pack's `typography-restraint` and
   `palette-adherence` rules, firing against that one generated CSS file (raw hex
   literals, disallowed font faces — exactly the kind of finding those rules
   exist to catch in real authored CSS, misfiring on a throwaway trace asset).

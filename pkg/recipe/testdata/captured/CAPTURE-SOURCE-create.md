@@ -7,7 +7,7 @@ name is not): a Go test naming the real captured filename would trip
 `backstop/self` Family B2 (`no-baked-language-token`, global + blocking).
 
 Capture origin project: **bclabs-portal** (`~/src/projects/bclabs-portal`,
-`bclabs-ai/bclabs-portal`) — the go-live capture named as the standing recipe
+a downstream project) — the go-live capture named as the standing recipe
 fixture in BUNDLE-015 / SPEC-054 References. Repo HEAD at capture time:
 `4712f2964c40d0a5d90358cd5c7828ff6d59efa8` (2026-07-25); both source files
 were clean (uncommitted-change-free) at that HEAD. Captured 2026-07-25.
