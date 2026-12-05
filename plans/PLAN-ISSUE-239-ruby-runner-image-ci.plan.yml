@@ -1,0 +1,247 @@
+---
+plan_id: PLAN-ISSUE-239
+spec_id: ISSUE-239
+created: "2026-12-05"
+status: draft
+target_repo: backstop-core
+target_module: github.com/backstop-ai/backstop-core
+coverage_threshold: 90
+test_command: "./bin/backstop gate --all"
+notes: |
+  ISSUE-239: GitHub Actions `ubuntu-latest` now resolves to ubuntu-26.04, and
+  ruby/setup-ruby has no prebuilt Ruby 3.3.4 tarball for that image
+  ("Unavailable version 3.3.4 for ruby on ubuntu-26.04", HTTP 404). Three jobs
+  invoke setup-ruby and all fail at setup. The Pages build job failing skips
+  "Deploy verified public site" and "Verify authoritative deployment identity",
+  so the public site is not deployed.
+
+  Founder decision (2026-12-05): PIN the runner image. Binding fix:
+    - `runs-on: ubuntu-24.04` (replacing `ubuntu-latest`) on exactly these
+      three jobs, the ones whose steps include `uses: ruby/setup-ruby...`:
+        .github/workflows/pages.yml              job `build`
+          ("Build and verify public site")
+        .github/workflows/site-verification.yml  job `verify`
+          ("Build and verify public site")
+        .github/workflows/ci.yml                 job `website-capabilities`
+    - `ruby-version: "3.3.4"` stays as it is in all three.
+    - All three use the same action reference:
+      `ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b`. pages.yml and
+      site-verification.yml already carry it; ci.yml's floating
+      `ruby/setup-ruby@v1` changes to it. The two existing SHA pins carry no
+      trailing comment, so the ci.yml line carries none either.
+    - No other job's runs-on changes. pages.yml `deploy` and
+      `verify-deployment`, and ci.yml `gate` and `baseline`, stay on
+      `ubuntu-latest`. The ci.yml `gate` job ("Backstop Gate") is not edited
+      at all (REQ-003).
+  The Gemfile/Gemfile.lock check the issue describes applies only to changing
+  ruby-version. This plan does not change it, so Gemfile and Gemfile.lock are
+  untouched.
+
+  Existence-in-world (2026-12-05): a grep of plans/, specs/ and issues/
+  (committed and working tree) for ISSUE-239, setup-ruby and ruby-version
+  finds only ISSUE-239 itself and SPEC-075 (which mentions the site build, not
+  this defect). No plan owns this surface. The plan ID was reserved with
+  `backstop artifact new plan --source ISSUE-239` (tag backstop/plan/192).
+
+  Neighbouring guards (read, not edited): scripts/sitecheck/pages.go
+  (VerifyPagesWorkflow) checks pages.yml and site-verification.yml against
+  .github/pages-actions.lock.yml. It requires every `uses:` to match the
+  locked SHA (ruby/setup-ruby is 95ef2b0...), exactly 2 setup-ruby uses
+  across those two files, and exactly one `ruby-version: "3.3.4"` in each.
+  It does not read runs-on and does not read ci.yml. The fix keeps all of
+  those true, so TestSiteCheck_PagesWorkflowPinnedContractPasses must stay
+  green without editing scripts/sitecheck/ or the lock file.
+
+  Test design (binding; workflows_test.go, package backstopcore_test):
+    - Reuse readWorkflowSource / loadWorkflow, the workflowFile, workflowJob
+      and workflowStep types, findJob and anyStep. Parse with gopkg.in/yaml.v3
+      (already imported there). Never compare raw text or regex the file.
+    - Add a `RunsOn workflowStringList` field tagged `yaml:"runs-on"` to
+      workflowJob, so a scalar or sequence runs-on both decode.
+    - Add file constants for .github/workflows/pages.yml and
+      .github/workflows/site-verification.yml next to ciWorkflowFile, and
+      reuse ciWorkflowFile.
+    - One shared helper selects, per file, the job whose steps include a
+      step with `uses:` starting with "ruby/setup-ruby@". It fails the test
+      unless exactly one such job exists in each file. It never takes the
+      first runs-on in the file: ci.yml and pages.yml both declare
+      ubuntu-latest on other jobs.
+    - TestWorkflows_RubySetupVersionConsistentAcrossWorkflows: the
+      setup-ruby step's `with.ruby-version` is present, non-empty and equal
+      across the three jobs.
+    - TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows: each
+      selected job's runs-on is a single value, the three are equal, AND the
+      shared value is exactly "ubuntu-24.04". This encodes the founder
+      decision, so drift of any one job back to ubuntu-latest fails.
+    - TestWorkflows_RubySetupActionRefConsistentAcrossWorkflows: the full
+      `uses:` value of the setup-ruby step is equal across the three jobs, so
+      a floating tag in one file and a commit SHA in another fails.
+    - Each failure message names the file, the job ID and the value seen in
+      every file.
+
+  Red baseline (TASK-001, before TASK-002; recorded in phase evidence, not in
+  tracked files): `go test -count=1 -run TestWorkflows_RubySetup .` at
+  origin/main 06101c8 with the three workflow files unedited. Expected, as
+  assertion failures and never a compile failure:
+    - TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows FAILS:
+      all three jobs are ubuntu-latest, not ubuntu-24.04;
+    - TestWorkflows_RubySetupActionRefConsistentAcrossWorkflows FAILS:
+      ci.yml uses ruby/setup-ruby@v1, the others the SHA;
+    - TestWorkflows_RubySetupVersionConsistentAcrossWorkflows PASSES: all
+      three already declare "3.3.4". It is a regression guard and this fix
+      does not change ruby-version. Its ability to fail is shown by
+      temporarily changing one file's ruby-version in a scratch copy (or
+      locally, then reverting), not in a commit.
+  Raw `go test` appears here only as the red-phase and issue test command.
+  Every verification task uses backstop commands.
+
+  Evidence split (ISSUE-239 REQ-001 and REQ-003; recorded after merge,
+  outside this plan's tasks, because no Go test observes Actions):
+    - site-verification.yml runs only on pull_request. Its "Build and verify
+      public site" setup-ruby step is observable ONLY on the fixing pull
+      request's run.
+    - pages.yml runs on push to main and workflow_dispatch; ci.yml's
+      website-capabilities job is accepted from push. Their setup-ruby steps,
+      plus "Deploy verified public site" and "Verify authoritative deployment
+      identity" completing rather than skipping, and "Backstop Gate" staying
+      green, are observable ONLY on the fixing push to main.
+  Green TestWorkflows_RubySetup tests do not accept REQ-001 or REQ-003.
+
+  File allowlist: workflows_test.go, .github/workflows/pages.yml,
+  .github/workflows/site-verification.yml, .github/workflows/ci.yml and this
+  plan. Any other file that needs a change is a scope change: stop and report
+  it.
+
+  Gate cadence: `./bin/backstop gate --file <path>` (TASK-003),
+  `./bin/backstop gate --base origin/main` (TASK-004, the scope CI's blocking
+  job uses), then `./bin/backstop gate --all` (TASK-005). `./bin/backstop` is
+  a binary built with `make build` on this branch.
+
+phases:
+  - id: phase-1
+    name: "Phase 1: Failing Structural Tests for the Setup-Ruby Jobs"
+    tasks:
+      - id: TASK-001
+        type: test
+        title: "Add the three TestWorkflows_RubySetup tests and record the red baseline"
+        description: |
+          In workflows_test.go (package backstopcore_test), add the three
+          mandated tests following "Test design" in notes. Add the
+          `RunsOn workflowStringList` field to workflowJob, the pages.yml and
+          site-verification.yml path constants, and one helper that selects
+          the job whose steps include `uses: ruby/setup-ruby@...` (exactly one
+          per file). Reuse readWorkflowSource, loadWorkflow, findJob and
+          anyStep; parse with gopkg.in/yaml.v3. The runner test also asserts
+          the shared value is exactly "ubuntu-24.04".
+          Run the red baseline in notes before any workflow edit and record
+          the output in phase evidence: the runner and action-ref tests fail
+          on assertions, the version test passes, nothing fails to compile.
+          Confirm every other test in the root package still passes.
+        files:
+          - workflows_test.go
+        claims: [CLM-001, CLM-002, CLM-003]
+        test_names:
+          - TestWorkflows_RubySetupVersionConsistentAcrossWorkflows
+          - TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows
+          - TestWorkflows_RubySetupActionRefConsistentAcrossWorkflows
+        depends_on: []
+
+  - id: phase-2
+    name: "Phase 2: Pin the Runner Image and Unify the Setup-Ruby Reference"
+    tasks:
+      - id: TASK-002
+        type: implementation
+        title: "Set runs-on ubuntu-24.04 on the three setup-ruby jobs and pin ci.yml's setup-ruby to the shared SHA"
+        description: |
+          Apply the founder decision in notes, and nothing more:
+            - .github/workflows/pages.yml, job `build`: `runs-on: ubuntu-latest`
+              becomes `runs-on: ubuntu-24.04`. `deploy` and `verify-deployment`
+              stay ubuntu-latest.
+            - .github/workflows/site-verification.yml, job `verify`: same change.
+            - .github/workflows/ci.yml, job `website-capabilities`: same
+              change, and `uses: ruby/setup-ruby@v1` becomes
+              `uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b`
+              with no trailing comment, matching the other two files.
+          ruby-version stays "3.3.4" everywhere. Do not touch the ci.yml
+          `gate` job or `baseline` job, any other step, or any comment. Make
+          TASK-001's three tests pass without editing them. Check that
+          `git diff origin/main -- .github/workflows/` shows exactly four
+          changed lines: three runs-on lines and one uses line.
+        files:
+          - .github/workflows/pages.yml
+          - .github/workflows/site-verification.yml
+          - .github/workflows/ci.yml
+        claims: [CLM-001, CLM-002, CLM-003]
+        depends_on: [TASK-001]
+
+      - id: TASK-003
+        type: verification
+        title: "Per-file gate on the test file and the three workflow files"
+        description: |
+          With `./bin/backstop` from `make build` on this branch, run
+          `./bin/backstop gate --file <path> --json` for workflows_test.go,
+          .github/workflows/pages.yml, .github/workflows/site-verification.yml
+          and .github/workflows/ci.yml. Record each exit code and its findings.
+          Confirm the three TestWorkflows_RubySetup tests pass and that
+          TestSiteCheck_PagesWorkflowPinnedContractPasses
+          (scripts/sitecheck) stays green, which shows the lock-file and
+          cardinality checks still hold. Report any failure as a blocker and
+          never waive it.
+        files:
+          - workflows_test.go
+          - .github/workflows/pages.yml
+          - .github/workflows/site-verification.yml
+          - .github/workflows/ci.yml
+        claims: [CLM-002]
+        depends_on: [TASK-002]
+
+  - id: phase-3
+    name: "Phase 3: Scoped Gate and Final Comprehensive Verification"
+    tasks:
+      - id: TASK-004
+        type: verification
+        title: "Diff-scoped gate against origin/main"
+        description: |
+          Run `./bin/backstop gate --base origin/main --json`, the scope CI's
+          blocking job uses. Record the exit code and findings. Confirm that
+          git diff origin/main holds only the allowlisted files in notes
+          (workflows_test.go, the three workflow files and this plan), that
+          the ci.yml `gate` job is byte-identical to origin/main, and that no
+          runs-on other than the three named jobs changed. Report any failure
+          as a blocker and never waive it.
+        files:
+          - workflows_test.go
+          - .github/workflows/pages.yml
+          - .github/workflows/site-verification.yml
+          - .github/workflows/ci.yml
+        claims: [CLM-002, CLM-003]
+        depends_on: [TASK-002, TASK-003]
+
+      - id: TASK-005
+        type: verification
+        title: "Full gate, artifact validation and public-repo hygiene; record the evidence split"
+        description: |
+          Run these and record each exit code and findings:
+            - `./bin/backstop artifact validate --all --json`
+            - `./bin/backstop artifact validate --plan PLAN-ISSUE-239 --json`
+            - `./bin/backstop gate --all --json` (authoritative acceptance)
+          Confirm the three TestWorkflows_RubySetup tests and all
+          TestPublicRepo_ tests are green inside `gate --all`, with no new
+          violation compared with origin/main. Leave plan and issue statuses
+          unchanged.
+          Record in phase evidence that acceptance of ISSUE-239 REQ-001 and
+          REQ-003 is still open and follows "Evidence split" in notes:
+          site-verification.yml's setup-ruby step is observable only on the
+          fixing pull request's run; pages.yml and ci.yml setup-ruby, plus the
+          "Deploy verified public site" and "Verify authoritative deployment
+          identity" jobs completing and "Backstop Gate" staying green, are
+          observable only on the fixing push to main. Report any failure as a
+          blocker and never waive it.
+        files:
+          - workflows_test.go
+          - .github/workflows/pages.yml
+          - .github/workflows/site-verification.yml
+          - .github/workflows/ci.yml
+          - plans/PLAN-ISSUE-239-ruby-runner-image-ci.plan.yml
+        claims: [CLM-001, CLM-002, CLM-003]
+        depends_on: [TASK-002, TASK-003, TASK-004]
