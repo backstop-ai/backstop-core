@@ -17,88 +17,113 @@ complexity:
 verification:
   level: unit
   coverage_threshold: 90
-  test_command: "go test -run TestWorkflows_RubySetup . "
+  test_command: "go test -run TestWorkflows_RubySetup ."
 
 implementation:
   summary: >
-    Update the `ruby-version` and/or `runs-on` declarations in
-    `.github/workflows/site-verification.yml`,
-    `.github/workflows/pages.yml`, and
-    `.github/workflows/ci.yml` (job `website-capabilities`) so that all three
-    workflows reference a runner-image/ruby-version combination for which the
-    `setup-ruby` action can fetch a prebuilt tarball (HTTP 200, not 404).
-    Non-binding candidate directions: pin `runs-on` to a named ubuntu image that
-    ships the ruby-builder tarball for 3.3.4; or move `ruby-version` to a version
-    published for the current ubuntu-latest image (verify github-pages 232
-    compatibility in docs/Gemfile.lock before choosing); or pin all three
-    consistently. Add two structural regression tests in `workflows_test.go` that
-    assert the declared runner image and ruby version are identical across all
-    three workflows, so future drift is caught statically.
+    Make the three jobs that invoke ruby/setup-ruby use one shared runs-on value,
+    one shared ruby-version, and one shared setup-ruby action reference, chosen so
+    a real Actions run can fetch a prebuilt tarball (HTTP 200, not 404). The three
+    jobs are "Build and verify public site" in .github/workflows/site-verification.yml,
+    "Build and verify public site" in .github/workflows/pages.yml, and
+    website-capabilities in .github/workflows/ci.yml. Non-binding candidate
+    directions, not a chosen fix: pin runs-on to a named Ubuntu image that still
+    publishes the 3.3.4 tarball; or move ruby-version to a version published for
+    the image ubuntu-latest currently resolves to, after checking that the root
+    Gemfile pin github-pages 232 still installs; or any other pair that the
+    post-fix Actions run shows succeeding. Apply the same pair and the same
+    action reference in all three jobs. Staying on ubuntu-latest is not required.
+    Add three structural tests in workflows_test.go. They select the job whose
+    steps include ruby/setup-ruby (not the first runs-on in the file) and assert
+    that ruby-version, runs-on, and the uses: reference are each identical across
+    those three jobs. They do not prove a tarball exists. That proof is a green
+    setup-ruby step on the post-fix Actions run.
   package: github.com/backstop-ai/backstop-core
 
 requirements:
   - id: REQ-001
     text: >
-      All three `setup-ruby` invocations — in `site-verification.yml` job
-      "Build and verify public site", `pages.yml` job "Build and verify public
-      site", and `ci.yml` job `website-capabilities` — must succeed without error
-      on the runner image that `ubuntu-latest` currently resolves to. The
-      `ruby-version` and `runs-on` values in those workflow files must together
-      reference a combination for which the `setup-ruby` action can fetch a
-      prebuilt tarball (HTTP 200). No `Unavailable version` or HTTP 404 error may
-      appear in the Ruby setup step of any of the three workflows.
+      The three jobs that invoke ruby/setup-ruby must complete that step on a
+      real Actions run after the fix. Those jobs are "Build and verify public
+      site" in site-verification.yml, "Build and verify public site" in pages.yml,
+      and website-capabilities in ci.yml. The runs-on value and ruby-version
+      string those jobs declare must be a combination for which setup-ruby can
+      fetch a prebuilt tarball: the step must not fail with "Unavailable version"
+      or HTTP 404. The jobs do not have to keep runs-on: ubuntu-latest. Pinning
+      runs-on to a named image, or changing ruby-version, is acceptable when the
+      chosen combination is the one the jobs actually run and the post-fix run
+      shows the setup step succeeding. A unit test cannot fetch the tarball.
+      Acceptance of this success condition is that Actions run, not a Go test.
   - id: REQ-002
     text: >
-      The three Ruby-using workflow jobs must declare the same `runs-on` value and
-      the same `ruby-version` string. If the fix pins to a named runner image, all
-      three jobs must reference that same image name; if it moves to a new
-      ruby-version, all three workflow files must use that same version string.
-      Consistency is enforced by tests that parse the YAML files at the repo root
-      and fail if any value drifts.
+      Those same three jobs — each file's job whose steps include ruby/setup-ruby,
+      not the first runs-on key in the file — must declare the same runs-on value,
+      the same ruby-version string, and the same setup-ruby action reference
+      (the full uses: value). A commit SHA in two files and a floating tag in the
+      third fails. ci.yml currently uses ruby/setup-ruby@v1 while the other two
+      pin ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b; that split
+      must not survive the fix. Tests parse the workflow YAML, select the job
+      that contains the setup-ruby step, and fail if any of the three values
+      differs. Agreement of the three files does not by itself prove the
+      combination can be fetched.
   - id: REQ-003
     text: >
-      After the fix, the `Pages` workflow's "Deploy verified public site" and
-      "Verify authoritative deployment identity" jobs must run to completion on
-      every main-branch push, no longer skipped because of a failing "Build and
-      verify public site" job. The `CI` workflow's "Backstop Gate" job result must
-      be unaffected by the change.
+      On the first main-branch push that contains the fix, the Pages jobs
+      "Deploy verified public site" and "Verify authoritative deployment
+      identity" must run to completion rather than be skipped. They already
+      depend on the build job (deploy needs build; verify-deployment needs build
+      and deploy), so they are skipped only while "Build and verify public site"
+      fails. The CI job "Backstop Gate" must stay green, and the fix must not
+      edit that job. This is observed from the Actions run summary. The Go tests
+      do not execute Actions and do not assert job results.
 
 claims:
   - id: CLM-001
     requirement: REQ-001
     text: >
-      After the fix, a CI run on the main branch completes the Ruby setup step in
-      all three workflows without an `Unavailable version` error, confirmed by
-      green-passing jobs. The absence of recurrence is structurally guarded by
-      `TestWorkflows_RubySetupVersionConsistentAcrossWorkflows` and
-      `TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows`, which parse
-      the three workflow YAML files and assert that the declared `ruby-version`
-      and `runs-on` values are identical across all three Ruby-dependent jobs.
+      REQ-001's success condition (the setup-ruby step fetches a tarball and does
+      not report "Unavailable version" or HTTP 404) is not Go-testable. Acceptance
+      is the first post-fix Actions run of the three jobs. The tests below are
+      only the in-repo half of REQ-001: they fail if the three setup-ruby jobs
+      stop declaring one shared ruby-version, one shared runs-on, or one shared
+      uses: reference. All three files agreeing on a combination the action
+      cannot fetch would still pass these tests, so a green test run is not
+      acceptance of REQ-001.
     tests:
       - TestWorkflows_RubySetupVersionConsistentAcrossWorkflows
       - TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows
+      - TestWorkflows_RubySetupActionRefConsistentAcrossWorkflows
   - id: CLM-002
     requirement: REQ-002
     text: >
-      `TestWorkflows_RubySetupVersionConsistentAcrossWorkflows` asserts that the
-      `ruby-version` declared in the `setup-ruby` step of
-      `site-verification.yml`, `pages.yml`, and `ci.yml` are all equal.
-      `TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows` asserts that
-      the `runs-on` value of those same three jobs are all equal. Both tests fail
-      if any single workflow drifts from the others.
+      TestWorkflows_RubySetupVersionConsistentAcrossWorkflows reads
+      site-verification.yml, pages.yml, and ci.yml, selects the job whose steps
+      include ruby/setup-ruby, and asserts the three ruby-version strings are
+      equal. TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows does the
+      same for that job's runs-on value, not for the first runs-on in the file.
+      TestWorkflows_RubySetupActionRefConsistentAcrossWorkflows asserts the three
+      uses: references for ruby/setup-ruby are equal, so a floating tag and a
+      commit SHA cannot diverge. Each test fails when any one of the three jobs
+      differs.
     tests:
       - TestWorkflows_RubySetupVersionConsistentAcrossWorkflows
       - TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows
+      - TestWorkflows_RubySetupActionRefConsistentAcrossWorkflows
   - id: CLM-003
     requirement: REQ-003
     text: >
-      After the fix, the first CI run on the main branch shows the "Deploy
-      verified public site" and "Verify authoritative deployment identity" jobs
-      completing (not skipped), and the "Backstop Gate" job result is unchanged.
-      Structural verification is provided by CLM-001 and CLM-002; the job
-      completion itself is confirmed from the GitHub Actions run summary.
+      No Go test observes Actions. Confirming that "Deploy verified public site"
+      and "Verify authoritative deployment identity" complete instead of being
+      skipped, and that "Backstop Gate" is still green and was not edited, is
+      recorded from the Actions summary of the fixing push to main. The tests
+      listed are the REQ-002 consistency tests: they keep the build job's
+      setup-ruby declaration aligned with the other two jobs, which is what
+      stops the build job failing at setup and skipping deploy. They do not
+      assert a job result.
     tests:
       - TestWorkflows_RubySetupVersionConsistentAcrossWorkflows
+      - TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows
+      - TestWorkflows_RubySetupActionRefConsistentAcrossWorkflows
 
 contracts:
   - file: workflows_test.go
@@ -109,15 +134,18 @@ contracts:
       - name: TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows
         kind: function
         signature: "func TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows(t *testing.T)"
+      - name: TestWorkflows_RubySetupActionRefConsistentAcrossWorkflows
+        kind: function
+        signature: "func TestWorkflows_RubySetupActionRefConsistentAcrossWorkflows(t *testing.T)"
 ---
 
 # Ruby setup-ruby fails on ubuntu-26.04 runner — 3.3.4 tarball unavailable
 
 ## Problem
 
-GitHub Actions runner images for `ubuntu-latest` now resolve to ubuntu-26.04.
-The `ruby/setup-ruby` action, configured with `ruby-version: "3.3.4"` in three
-workflows, fails at setup time with:
+GitHub Actions `runs-on: ubuntu-latest` now resolves to ubuntu-26.04. The
+`ruby/setup-ruby` action, configured with `ruby-version: "3.3.4"` in three
+jobs, fails at setup time with:
 
 ```
 Error: Unavailable version 3.3.4 for ruby on ubuntu-26.04
@@ -125,78 +153,94 @@ Cause: Unexpected HTTP response: 404
 ```
 
 No prebuilt ruby-builder tarball for Ruby 3.3.4 exists for ubuntu-26.04. The
-failure occurs before any repository code runs and is unrelated to repo content.
-The `Backstop Gate` job passes on the same run.
+failure happens before any repository code runs and is unrelated to repository
+content. On the CI run for commit `f36d3cd` while it was still a pull request
+(run 47542590460), the `Backstop Gate` job passed and `website-capabilities`
+failed in the setup-ruby step. The push of that commit to main started a new
+CI run (47553421044) that was still in progress when this issue was filed, so
+this issue does not claim that run's Gate result.
 
-**Affected workflows and jobs:**
+**Affected jobs:**
 
-- `.github/workflows/site-verification.yml` ("Site Verification") — job "Build
-  and verify public site": `ruby/setup-ruby` pinned by SHA
-  `95ef2b042f9d7a56d8268cba8559e2842e2ad01b`, `ruby-version: "3.3.4"`,
-  `runs-on: ubuntu-latest`.
-- `.github/workflows/pages.yml` ("Pages") — job "Build and verify public site":
-  same SHA pin, same `ruby-version`, `runs-on: ubuntu-latest`.
-- `.github/workflows/ci.yml` ("CI") — job `website-capabilities`:
-  `ruby/setup-ruby@v1` (floating tag), `ruby-version: "3.3.4"`,
-  `runs-on: ubuntu-latest`.
+- `.github/workflows/site-verification.yml` (workflow "Site Verification"), job
+  "Build and verify public site": `runs-on: ubuntu-latest` (line 13),
+  `ruby/setup-ruby` pinned to `95ef2b042f9d7a56d8268cba8559e2842e2ad01b` with
+  `ruby-version: "3.3.4"` (lines 32–34).
+- `.github/workflows/pages.yml` (workflow "Pages"), job "Build and verify public
+  site": `runs-on: ubuntu-latest` (line 17), the same SHA pin and
+  `ruby-version: "3.3.4"` (lines 38–40). Later jobs in this file also use
+  `ubuntu-latest` but do not invoke setup-ruby.
+- `.github/workflows/ci.yml` (workflow "CI"), job `website-capabilities`:
+  `runs-on: ubuntu-latest` (line 340), `ruby/setup-ruby@v1` (a floating tag,
+  not the SHA above) with `ruby-version: "3.3.4"` (lines 354–356). Earlier jobs
+  in this file also use `ubuntu-latest`; the Ruby job is the one whose steps
+  include setup-ruby.
 
 **Observed impact:**
 
-The push of commit `f36d3cd` to main (GitHub Actions run 47553421102, 2026-12-05)
-failed on all three Ruby-dependent jobs. As a result, the "Pages" workflow's
-"Deploy verified public site" and "Verify authoritative deployment identity" jobs
-were skipped: the public site is not being deployed to GitHub Pages. The same
-failure was first observed on PR 47 and on the `cursor/annotate-issue-090-tag-lag-ae3e`
-branch on 2026-12-05. The last successful "Site Verification" run was 2026-10-17;
-the last successful Pages deployment was 2026-11-06.
+The push of commit `f36d3cd` to main (GitHub Actions run 47553421102,
+2026-12-05) failed the Ruby setup step. The Pages workflow's "Deploy verified
+public site" and "Verify authoritative deployment identity" jobs were skipped
+because they `need` the build job, so the public site is not being deployed.
+The same setup error was first observed on PR 47 (runs 47542590448 and
+47542590460, jobs "Build and verify public site" and `website-capabilities`)
+and on branch `cursor/annotate-issue-090-tag-lag-ae3e` the same day. The last
+successful "Site Verification" run was 2026-10-17. The last successful Pages
+deployment was 2026-11-06.
 
-**Contributing factors:**
+**Contributing facts:**
 
-`docs/Gemfile.lock` pins `github-pages 232` and `webrick 1.9.1`. There is no
-`.ruby-version` file at the repo root. The `ci.yml` job uses a floating
-`ruby/setup-ruby@v1` tag while the other two use a pinned SHA — the SHA and
-floating-tag references are therefore inconsistent across the three files.
+The Ruby gems are declared in the repository-root `Gemfile` (`github-pages`
+232 and `webrick` 1.9.1) and locked in the repository-root `Gemfile.lock`
+(`github-pages (= 232)`, `webrick (= 1.9.1)`). There is no `docs/Gemfile.lock`
+and no `.ruby-version` file. Changing `ruby-version` has to be checked against
+that lockfile; the check is part of choosing a direction, not a mandated
+version. The action reference is already inconsistent: two workflows pin a
+commit SHA and `ci.yml` uses the floating tag `ruby/setup-ruby@v1`.
 
 ## Solution
 
-The fix is not mandated here; candidate directions are listed non-bindingly in the
-implementation block. Any fix must satisfy REQ-001 through REQ-003: the chosen
-`ruby-version` and `runs-on` values must resolve to a prebuilt tarball the action
-can fetch, all three workflow files must be updated consistently to the same values,
-and `github-pages 232` compatibility in `docs/Gemfile.lock` must be verified before
-changing the Ruby version.
+This issue does not choose the fix. REQ-001 allows either a named runner image
+that still has the 3.3.4 tarball or a different Ruby version that the current
+image publishes, or any other pair a post-fix Actions run shows succeeding.
+REQ-002 requires the three setup-ruby jobs to declare that same pair and the
+same action reference. REQ-003 requires the next main push to show the Pages
+deploy and verify jobs completing, and the Backstop Gate job still green.
+
+The Go tests in `workflows_test.go` (`package backstopcore_test`, alongside the
+existing workflow-structure tests) guard only REQ-002. They must select the job
+that contains the `ruby/setup-ruby` step. Comparing the first `runs-on` in each
+file is wrong: `ci.yml` declares `ubuntu-latest` on earlier jobs too.
 
 ## Verification
 
-`TestWorkflows_RubySetupVersionConsistentAcrossWorkflows` parses
-`.github/workflows/site-verification.yml`, `.github/workflows/pages.yml`, and
-`.github/workflows/ci.yml`, extracts the `ruby-version` declared in each
-workflow's `setup-ruby` step, and asserts all three values are equal.
+`TestWorkflows_RubySetupVersionConsistentAcrossWorkflows`,
+`TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows`, and
+`TestWorkflows_RubySetupActionRefConsistentAcrossWorkflows` parse the three
+workflow files, select the setup-ruby job in each, and assert one shared
+`ruby-version`, one shared `runs-on`, and one shared `uses:` reference.
 
-`TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows` performs the same
-structural check on the `runs-on` field of those same three jobs and asserts all
-three values are equal.
-
-Both tests live in `workflows_test.go` alongside existing workflow-structural
-tests. They serve as the static guard against future drift between workflow files
-and must be added as part of the fix. Run with:
+Run them with:
 
 ```
 go test -run TestWorkflows_RubySetup .
 ```
 
+Those tests passing does not accept REQ-001 or REQ-003. Acceptance of those is
+the Actions summary of the fixing push to main: the three setup-ruby steps
+green, "Deploy verified public site" and "Verify authoritative deployment
+identity" completed rather than skipped, and "Backstop Gate" still green
+without an edit to that job.
+
 ## References
 
-- `.github/workflows/site-verification.yml` line 13 (`runs-on`), line 32–34
-  (`setup-ruby` SHA pin and `ruby-version: "3.3.4"`).
-- `.github/workflows/pages.yml` line 17 (`runs-on`), line 38–40 (same SHA pin
-  and `ruby-version`).
-- `.github/workflows/ci.yml` lines 340–356 — job `website-capabilities`,
-  `runs-on: ubuntu-latest`, `ruby/setup-ruby@v1`, `ruby-version: "3.3.4"`.
-- `docs/Gemfile.lock` — pins `github-pages 232` and `webrick 1.9.1`; ruby
-  version compatibility must be verified before changing `ruby-version`.
-- GitHub Actions run 47553421102 — push of commit `f36d3cd` to main, 2026-12-05;
-  all three Ruby-dependent jobs failed; "Deploy verified public site" and "Verify
-  authoritative deployment identity" skipped.
-- `workflows_test.go` — existing structural workflow tests in
-  `package backstopcore_test`; the two new tests follow the same pattern.
+- `.github/workflows/site-verification.yml` lines 13 and 32–34.
+- `.github/workflows/pages.yml` lines 17 and 38–40. The deploy job starts at
+  line 72 and `needs: build` (line 74). The verify job starts at line 89 and
+  `needs: [build, deploy]` (line 91).
+- `.github/workflows/ci.yml` lines 337–356 (job `website-capabilities`,
+  `needs: gate`, floating `ruby/setup-ruby@v1`).
+- `Gemfile` and `Gemfile.lock` at the repository root. Not `docs/Gemfile.lock`,
+  which does not exist.
+- GitHub Actions run 47553421102 (push of `f36d3cd` to main, 2026-12-05).
+- `workflows_test.go`, `package backstopcore_test`.
