@@ -57,18 +57,25 @@ notes: |
       and workflowStep types, findJob and anyStep. Parse with gopkg.in/yaml.v3
       (already imported there). Never compare raw text or regex the file.
     - Add a `RunsOn workflowStringList` field tagged `yaml:"runs-on"` to
-      workflowJob, so a scalar or sequence runs-on both decode.
+      workflowJob, so a scalar or sequence runs-on both decode. Because
+      workflowJob is shared, a mapping-form runs-on (group/labels) on any job
+      in ci.yml would stop every workflow test at the parse step; this is
+      accepted as a loud failure (no job uses that form today).
     - Add file constants for .github/workflows/pages.yml and
       .github/workflows/site-verification.yml next to ciWorkflowFile, and
       reuse ciWorkflowFile.
     - One shared helper selects, per file, the job whose steps include a
       step with `uses:` starting with "ruby/setup-ruby@". It fails the test
-      unless exactly one such job exists in each file. It never takes the
+      unless exactly one such job exists in each file, and unless that job
+      has exactly one step whose `uses:` starts with "ruby/setup-ruby@". It
+      never takes the
       first runs-on in the file: ci.yml and pages.yml both declare
       ubuntu-latest on other jobs.
     - TestWorkflows_RubySetupVersionConsistentAcrossWorkflows: the
-      setup-ruby step's `with.ruby-version` is present, non-empty and equal
-      across the three jobs.
+      setup-ruby step's `with.ruby-version` is present, decodes as a YAML
+      string, is non-empty and is equal across the three jobs. An unquoted
+      value such as 3.3 or 3.10 decodes as a float; any non-string value
+      fails the test naming the file and job.
     - TestWorkflows_RubySetupRunnerImageConsistentAcrossWorkflows: each
       selected job's runs-on is a single value, the three are equal, AND the
       shared value is exactly "ubuntu-24.04". This encodes the founder
@@ -112,7 +119,8 @@ notes: |
   plan. Any other file that needs a change is a scope change: stop and report
   it.
 
-  Gate cadence: `./bin/backstop gate --file <path>` (TASK-003),
+  Gate cadence: one `./bin/backstop gate` with `--file` repeated per touched
+  file (TASK-003),
   `./bin/backstop gate --base origin/main` (TASK-004, the scope CI's blocking
   job uses), then `./bin/backstop gate --all` (TASK-005). `./bin/backstop` is
   a binary built with `make build` on this branch.
@@ -167,6 +175,12 @@ phases:
           TASK-001's three tests pass without editing them. Check that
           `git diff origin/main -- .github/workflows/` shows exactly four
           changed lines: three runs-on lines and one uses line.
+          Commit TASK-001's test file and the three workflow edits before
+          TASK-003; TASK-003 through TASK-005 run on a clean working tree
+          (`git status --porcelain` empty). A dirty ci.yml makes
+          TestCIRecipes_CoreAdoptsThePackWithoutApplyingAnyRecipe
+          (cmd/backstop/ci_recipes_pack_identity_test.go) fail with "differs
+          from its committed content".
         files:
           - .github/workflows/pages.yml
           - .github/workflows/site-verification.yml
@@ -178,15 +192,13 @@ phases:
         type: verification
         title: "Per-file gate on the test file and the three workflow files"
         description: |
-          With `./bin/backstop` from `make build` on this branch, run
-          `./bin/backstop gate --file <path> --json` for workflows_test.go,
-          .github/workflows/pages.yml, .github/workflows/site-verification.yml
-          and .github/workflows/ci.yml. Record each exit code and its findings.
-          Confirm the three TestWorkflows_RubySetup tests pass and that
-          TestSiteCheck_PagesWorkflowPinnedContractPasses
-          (scripts/sitecheck) stays green, which shows the lock-file and
-          cardinality checks still hold. Report any failure as a blocker and
-          never waive it.
+          On a clean working tree, with `./bin/backstop` from `make build` on
+          this branch, run one gate invocation with `--file` repeated once per
+          file:
+          `./bin/backstop gate --file workflows_test.go --file .github/workflows/pages.yml --file .github/workflows/site-verification.yml --file .github/workflows/ci.yml --json`.
+          Record the exit code and its findings. Confirm the three
+          TestWorkflows_RubySetup tests pass. Report any failure as a blocker
+          and never waive it.
         files:
           - workflows_test.go
           - .github/workflows/pages.yml
@@ -227,7 +239,12 @@ phases:
             - `./bin/backstop gate --all --json` (authoritative acceptance)
           Confirm the three TestWorkflows_RubySetup tests and all
           TestPublicRepo_ tests are green inside `gate --all`, with no new
-          violation compared with origin/main. Leave plan and issue statuses
+          violation compared with origin/main. Confirm
+          TestCIRecipes_CoreAdoptsThePackWithoutApplyingAnyRecipe is green
+          inside `gate --all`. Confirm
+          TestSiteCheck_PagesWorkflowPinnedContractPasses (scripts/sitecheck)
+          stays green inside `gate --all`, which shows the lock-file and
+          cardinality checks still hold. Leave plan and issue statuses
           unchanged.
           Record in phase evidence that acceptance of ISSUE-239 REQ-001 and
           REQ-003 is still open and follows "Evidence split" in notes:
