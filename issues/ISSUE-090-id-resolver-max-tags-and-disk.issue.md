@@ -100,6 +100,36 @@ merely on the first one after a gap — this is a strictly worse case than the g
 tag-vs-disk drift already described above and should be covered by the same fix's acceptance
 criteria, not treated as a separate follow-on.
 
+### New evidence — tag path succeeds on a populated remote, tags lag disk (downstream project, 2026-12-05)
+
+In a downstream project (an adopting project that uses a configured artifact root), issue
+reservation tags on the remote stop at `backstop/issue/017` (verified 2026-12-05 via the
+remote's tag refs: highest numeric suffix 017), while the project's issues directory holds
+files up to ISSUE-091 (verified). Tags lag disk by 74 numbers (091 − 017); ISSUE-018 through
+ISSUE-091 carry no reservation tags.
+
+Running `backstop artifact new issue` there returned ID 018, which collides with the existing
+ISSUE-018 file (verified present). This was the tag path, not a fallback allocation: `git fetch
+--tags`, ListTags and the push all succeeded (no FallbackError), so `LocalScanResolver` never
+ran.
+
+Code trace in `pkg/scaffold/idresolver.go` on main: `maxNum` from tag suffixes only (lines
+98–118); `nextNum = maxNum+1` (line 119); tag create and push loop (lines 121–143); success
+return with no disk check (line 146); `LocalScanResolver` reached only on `*FallbackError` in
+`ResolveID` (lines 238–242).
+
+Reported side effect: the resolver pushed a stray annotated tag `backstop/issue/018` to the
+remote. As of 2026-12-05 that tag is not present on the remote (highest is 017), so it was
+removed or reverted afterwards. A stray reservation tag for an already-used number is a
+persistent hazard when it stays, and subsequent calls would continue from 019, 020, … each
+pushing another stray tag.
+
+Why this broadens ISSUE-090: the original framing requires an untagged fallback window; this
+shows the same invariant violation (an ID already on disk is returned and its tag pushed) with
+no fallback and no remote-less window — the tag path alone is sufficient to collide whenever
+tags lag disk for any cause (artifacts adopted or imported without tags, tags pruned, repo
+migrated). The underlying invariant is unchanged.
+
 ## Expected
 
 `ResolveID` (or `GitTagResolver.Resolve` directly) computes the next number from
@@ -109,6 +139,11 @@ Whether that means `GitTagResolver` consults `LocalScanResolver`'s max before al
 on the tag-success path and to decide `nextNum` before the retry loop), or `ResolveID` itself
 merges both maxes before delegating, is an implementation choice for the plan — the invariant is
 that the two allocation paths must never disagree about the current max.
+
+The plan must also cover checking the candidate number against the artifact directory
+(`opts.Root.Dir(kind)`) **before** creating or pushing the tag, so no stray tag is pushed for
+a number whose file already exists on disk. It must also include a regression case where tags
+lag disk on a reachable remote (as in the downstream project observation above).
 
 Secondary, lower-priority hardening worth scoping in the same plan: when the tag path succeeds
 after a prior fallback-created gap, backfill the missing tag(s) opportunistically so the git
@@ -132,3 +167,12 @@ audit-and-backfill pass.
 - Track: issue → plan (not a bundle-track change; contained fix to one resolution function).
   Not launch-blocking now that the tag backfill has landed — should land before any future
   extended no-remote or git-failure development window recurs.
+- Downstream project observation (2026-12-05): verified in an adopting project where remote
+  tags stopped at numeric suffix 017 while the issues directory held files through ISSUE-091;
+  `backstop artifact new issue` returned 018 (tag path, no fallback), colliding with the
+  existing ISSUE-018 file; stray tag `backstop/issue/018` was pushed then subsequently removed.
+- `pkg/scaffold/idresolver.go:98-118` — `maxNum` computed from tag suffixes only (tag path)
+- `pkg/scaffold/idresolver.go:119` — `nextNum = maxNum+1`, no disk check before tag creation
+- `pkg/scaffold/idresolver.go:121-143` — tag create and push loop on tag path
+- `pkg/scaffold/idresolver.go:146` — success return with no disk check
+- `pkg/scaffold/idresolver.go:238-242` — `LocalScanResolver` reached only on `*FallbackError`
