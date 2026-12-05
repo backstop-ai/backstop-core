@@ -1652,8 +1652,6 @@ const rubySetupActionPrefix = "ruby/setup-ruby@"
 // `ubuntu-latest` moved to an image with no prebuilt Ruby 3.3.4 tarball.
 const rubySetupRunnerImage = "ubuntu-24.04"
 
-var rubySetupWorkflowFiles = []string{siteVerificationFile, pagesWorkflowFile, ciWorkflowFile}
-
 type rubySetupJob struct {
 	file  string
 	jobID string
@@ -1671,8 +1669,9 @@ func isRubySetupStep(step workflowStep) bool {
 func rubySetupJobs(t *testing.T) []rubySetupJob {
 	t.Helper()
 
-	selected := make([]rubySetupJob, 0, len(rubySetupWorkflowFiles))
-	for _, path := range rubySetupWorkflowFiles {
+	files := []string{siteVerificationFile, pagesWorkflowFile, ciWorkflowFile}
+	selected := make([]rubySetupJob, 0, len(files))
+	for _, path := range files {
 		workflow := loadWorkflow(t, path)
 		jobID, job := findJob(t, workflow, fmt.Sprintf("in %s have a `uses: %s...` step", path, rubySetupActionPrefix),
 			func(candidate workflowJob) bool { return anyStep(candidate, isRubySetupStep) })
