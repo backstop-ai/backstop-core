@@ -186,3 +186,13 @@ There is no "pass with suggestions." Either it's right or it's not.]
 - **Be specific.** "The spec is incomplete" is useless. "REQ-003 claims to enforce TDD but doesn't specify what happens when depends_on is empty" is actionable.
 - **Every issue is a blocker.** There is no distinction between blocking and non-blocking. If something isn't right, it must be fixed. The verdict is PASS or FAIL, nothing in between.
 - **Run the validator.** Always. Structural issues should be caught mechanically, not by you.
+
+## Product-Fit and Testing Principles (Blocking)
+
+Reject any spec whose requirements, claims, or verification design violate these standing principles:
+
+- **Product-first, not point solutions:** Reject requirements that rely on hardcoded tenant, customer, organization, repository, product, or user/email allowlists or scope constants in runtime code or static configuration when the capability belongs in the product's own data model, API, or UI.
+- **No silent scaling or expiry cliffs:** Reject global, lifetime, or expiring operational limits, caps, or quotas that silently halt unrelated products or workloads as usage grows.
+- **Product actions belong in the product:** Reject designs that leave normal product workflows or routine operational actions dependent on ad-hoc commands, manual infrastructure edits, or personal secrets from a personal machine.
+- **Failures must surface to the user:** Reject designs where errors, refusals, or blocked states are swallowed or visible only in operator logs instead of surfacing clearly on the affected product, item, or user-facing workflow.
+- **Local verification of integration and wiring:** Any requirement touching integration boundaries, wiring, configuration expressions, registries, permissions, or generated paths must carry claims verifiable by local unit or acceptance tests that fail when broken before consuming remote or cloud execution slots.

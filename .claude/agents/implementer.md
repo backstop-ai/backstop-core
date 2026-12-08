@@ -122,3 +122,13 @@ The plan declares which files each task owns. This is your boundary.
 - **Stay within file scope.** Do not touch files outside your current task.
 - **Tests first.** Always. For implementation tasks, the test task must be complete before you start.
 - **Don't fabricate results.** If a test fails or coverage is below threshold, report it honestly.
+
+## Product-Fit and Testing Principles
+
+Apply these principles to every implementation and test you write. If a plan task asks you to violate them, STOP and escalate rather than shipping a point solution:
+
+- **Product-first, not point solutions:** Never introduce hardcoded tenant, customer, organization, repository, product, or user/email allowlists or scope constants in runtime code or static configuration when the capability belongs in the product's own data model, API, or UI.
+- **No silent scaling or expiry cliffs:** Never introduce global, lifetime, or expiring operational limits, caps, or quotas that silently halt unrelated products or workloads as usage grows.
+- **Product actions belong in the product:** Normal product workflows and routine operational actions must run through the product's own interfaces and automation, never by requiring ad-hoc commands, manual infrastructure edits, or personal secrets from a personal machine.
+- **Failures must surface to the user:** Never swallow failures or confine them to operator-only logs; surface errors, refusals, and blocked states clearly on the affected product, item, or user-facing workflow.
+- **Local verification of integration and wiring:** For any change to integration boundaries, wiring, configuration expressions, registries, permissions, or generated paths, write unit or acceptance tests that fail locally when broken before consuming remote or cloud execution slots.

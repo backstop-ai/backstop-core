@@ -241,3 +241,13 @@ surface you are about to plan:
 already-committed PLAN-SPEC-055 owned the same surface — the duplicate was caught only by
 cross-session mediation, after both plans were complete. Congruence-to-source was checked;
 existence-in-world was not.)
+
+## Product-Fit and Testing Principles
+
+Every plan must uphold these standing principles; plans that violate them fail plan review:
+
+- **Product-first, not point solutions:** Design tasks around general platform capabilities, never hardcoded tenant, customer, organization, repository, product, or user/email allowlists or scope constants in runtime code or static configuration when the capability belongs in the product's own data model, API, or UI.
+- **No silent scaling or expiry cliffs:** Avoid global, lifetime, or expiring operational limits, caps, or quotas that silently halt unrelated products or workloads as usage grows.
+- **Product actions belong in the product:** Plan normal product workflows and routine operational actions to run through the product's own interfaces and automation, never through ad-hoc operator commands, manual infrastructure edits, or personal secrets on a personal machine.
+- **Failures must surface to the user:** Plan error handling so failures, refusals, and blocked states surface clearly on the affected product, item, or user-facing workflow rather than only in operator logs.
+- **Local verification of integration and wiring:** Whenever a plan changes integration boundaries, wiring, configuration expressions, registries, permissions, or generated paths, include dedicated local unit or acceptance test tasks that fail locally when broken before consuming remote or cloud execution slots.

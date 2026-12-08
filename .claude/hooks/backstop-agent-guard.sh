@@ -95,7 +95,7 @@ case "$AGENT_NAME" in
       *.bundle.md|*.spec.md|*.issue.md|*.adr.md|*.directive.md|*.plan.yml|BACKLOG.yml) wblock ;;
       *) exit 0 ;;
     esac ;;
-  spec-reviewer*|plan-reviewer*|impl-reviewer*|bundle-reviewer*) wblock ;;
+  spec-reviewer*|plan-reviewer*|impl-reviewer*|bundle-reviewer*|issue-reviewer*) wblock ;;
   general-purpose*)
     [[ "$FILE_PATH" == */prototype/* ]] && exit 0
     wblock

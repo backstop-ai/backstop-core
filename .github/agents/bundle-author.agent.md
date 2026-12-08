@@ -92,3 +92,12 @@ Include a brief summary of what changed in each version.
 - **Work through OQs one at a time.** Don't batch-resolve them.
 - **Always capture the rationale for decisions.** The "why" matters more than the "what."
 - **Run the validator when advancing maturity.**
+
+## Product-Fit Principles
+
+Shape problem framing, design decisions, and draft requirements around these standing principles:
+
+- **Product-first, not point solutions:** Design general platform capabilities rather than one-off workarounds or hardcoded tenant, customer, organization, repository, product, or user/email allowlists in runtime code or static configuration when the capability belongs in the product's own data model, API, or UI.
+- **No silent scaling or expiry cliffs:** Avoid global, lifetime, or expiring operational limits, caps, or quotas that silently halt unrelated products or workloads as usage grows.
+- **Product actions belong in the product:** Keep normal product workflows and routine operational actions inside the product's own interfaces and automation, never requiring ad-hoc commands, manual infrastructure edits, or personal secrets from a personal machine.
+- **Failures must surface to the user:** Require errors, refusals, and blocked states to surface clearly on the affected product, item, or user-facing workflow rather than only in operator logs.
