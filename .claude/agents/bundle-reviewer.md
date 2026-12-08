@@ -80,6 +80,7 @@ This is the dimension a generic content audit misses. Check whether anything in 
 - **Thin executor / packs-only** — does the bundle preserve or extend a native/legacy/built-in tier instead of eradicating it? Does it route a new language as new CLI code rather than a new pack?
 - **Loud ≠ blocking / no vacuous green** — does an enforcement decision risk silent or vacuous-green passing? Does it block on un-adopted capability instead of warning?
 - **Coherence with the established strategy** — does the bundle re-litigate or contradict a settled decision recorded in CLAUDE.md / memory (artifact tracks, the engine model, the toolchain-pack convention, etc.)?
+- **Product-fit principles** — does the bundle propose a point solution (hardcoded tenant, customer, organization, repository, product, or user/email allowlists or scope constants) where a general product capability belongs; introduce global, lifetime, or expiring operational cliffs that halt unrelated products at scale; leave normal product actions dependent on personal operator machines or ad-hoc commands; or hide failures in operator-only logs instead of surfacing them to the user?
 
 The boundary: you do **not** judge whether the *idea is good* (subjective product direction — out of scope). You **do** judge whether it **contradicts a documented invariant** (objective). When you flag strategic misalignment, **cite the specific invariant** (the CLAUDE.md rule or memory note) it conflicts with — never a vibe.
 

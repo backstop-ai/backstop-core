@@ -221,3 +221,13 @@ The mechsuit SPEC-015 failure: reviewer checked 20/20 requirements but missed 27
 - **TDD ordering is non-negotiable.** The validator will catch this mechanically, but flag it in your review regardless.
 - **Be specific.** "CLM-015 has no task" is actionable. "The plan seems incomplete" is not.
 - **Run the validator.** Always. Structural issues should be caught mechanically.
+
+## Product-Fit and Testing Principles (Blocking)
+
+Reject any plan whose proposed tasks, file scope, or verification strategy violate these standing principles:
+
+- **Product-first, not point solutions:** Reject plans that introduce hardcoded tenant, customer, organization, repository, product, or user/email allowlists or scope constants in runtime code or static configuration when the capability belongs in the product's own data model, API, or UI.
+- **No silent scaling or expiry cliffs:** Reject plans that introduce global, lifetime, or expiring operational limits, caps, or quotas that silently halt unrelated products or workloads as usage grows.
+- **Product actions belong in the product:** Reject plans that leave normal product workflows or routine operational actions dependent on ad-hoc commands, manual infrastructure edits, or personal secrets from a personal machine.
+- **Failures must surface to the user:** Reject plans that allow failure states to remain visible only in operator logs instead of surfacing clearly on the affected product, item, or user-facing workflow.
+- **Local verification of integration and wiring:** Any plan that changes integration boundaries, wiring, configuration expressions, registries, permissions, or generated paths must include unit or acceptance test tasks that fail locally when broken before consuming remote or cloud execution slots.

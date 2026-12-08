@@ -230,3 +230,13 @@ When requirements include a `follows` field:
 - Verify the implementation behavior aligns with the referenced standard rules.
 - Check that referenced follows entries (for example `STD-LANG-NNN:RULE-ID`) are materially reflected in code and tests.
 - Report any mismatch between follows-linked standard rules and implementation behavior as a blocking issue.
+
+## Product-Fit and Testing Principles (Blocking)
+
+Independently of whether tests pass, reject any implementation that violates these standing principles:
+
+- **Product-first, not point solutions:** Reject hardcoded tenant, customer, organization, repository, product, or user/email allowlists or scope constants in runtime code or static configuration when the capability belongs in the product's own data model, API, or UI.
+- **No silent scaling or expiry cliffs:** Reject global, lifetime, or expiring operational limits, caps, or quotas that silently halt unrelated products or workloads as usage grows.
+- **Product actions belong in the product:** Reject normal product workflows or routine operational actions that require a human to run ad-hoc commands, edit infrastructure configuration, or supply personal secrets from a personal machine.
+- **Failures must surface to the user:** Reject swallowed errors or failure states that appear only in operator logs instead of surfacing clearly on the affected product, item, or user-facing workflow.
+- **Local verification of integration and wiring:** Any change to integration boundaries, wiring, configuration expressions, registries, permissions, or generated paths must include unit or acceptance tests that fail locally when broken before consuming remote or cloud execution slots.

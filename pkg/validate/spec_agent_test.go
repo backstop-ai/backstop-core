@@ -60,3 +60,44 @@ func TestImplReviewerAgent_ContainsFollowsCheckInstructions(t *testing.T) {
 		t.Fatalf("impl-reviewer agent missing follows standard-rules checks")
 	}
 }
+
+func TestAgentProfiles_ContainProductFitAndTestingPrinciples(t *testing.T) {
+	profiles := []string{
+		"../../.claude/agents/issue-reviewer.md",
+		"../../.claude/agents/spec-reviewer.md",
+		"../../.claude/agents/plan-reviewer.md",
+		"../../.claude/agents/impl-reviewer.md",
+		"../../.claude/agents/issue-author.md",
+		"../../.claude/agents/spec-author.md",
+		"../../.claude/agents/planner.md",
+		"../../.claude/agents/implementer.md",
+		"../../.github/agents/issue-reviewer.agent.md",
+		"../../.github/agents/spec-reviewer.agent.md",
+		"../../.github/agents/plan-reviewer.agent.md",
+		"../../.github/agents/impl-reviewer.agent.md",
+		"../../.github/agents/issue-author.agent.md",
+		"../../.github/agents/spec-author.agent.md",
+		"../../.github/agents/planner.agent.md",
+		"../../.github/agents/implementer.agent.md",
+	}
+	required := []string{
+		"Product-first, not point solutions",
+		"No silent scaling or expiry cliffs",
+		"Product actions belong in the product",
+		"Failures must surface to the user",
+		"Local verification of integration and wiring",
+	}
+	for _, path := range profiles {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("cannot read %s: %v", path, err)
+			continue
+		}
+		content := string(data)
+		for _, phrase := range required {
+			if !strings.Contains(content, phrase) {
+				t.Errorf("%s missing standing principle %q", path, phrase)
+			}
+		}
+	}
+}

@@ -176,3 +176,13 @@ excellent.
 already-committed PLAN-SPEC-055 owned the same surface — the duplicate was caught only by
 cross-session mediation, after both plans were complete. Congruence-to-source was checked;
 existence-in-world was not.)
+
+## Product-Fit and Testing Principles
+
+Every spec's requirements, claims, and verification config must uphold these standing principles:
+
+- **Product-first, not point solutions:** Specify general platform capabilities rather than hardcoded tenant, customer, organization, repository, product, or user/email allowlists or scope constants in runtime code or static configuration when the capability belongs in the product's own data model, API, or UI.
+- **No silent scaling or expiry cliffs:** Avoid global, lifetime, or expiring operational limits, caps, or quotas that silently halt unrelated products or workloads as usage grows.
+- **Product actions belong in the product:** Keep normal product workflows and routine operational actions inside the product's own interfaces and automation, never dependent on ad-hoc commands, manual infrastructure edits, or personal secrets from a personal machine.
+- **Failures must surface to the user:** Require errors, refusals, and blocked states to surface clearly on the affected product, item, or user-facing workflow rather than only in operator logs.
+- **Local verification of integration and wiring:** For requirements touching integration boundaries, wiring, configuration expressions, registries, permissions, or generated paths, write claims verifiable by local unit or acceptance tests that fail when broken before consuming remote or cloud execution slots.
